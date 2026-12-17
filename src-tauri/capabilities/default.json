@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "The settings window, the tray menu window and the file notice: commands of this app and listening to its events",
+  "windows": ["main", "traymenu", "toast"],
+  "permissions": ["core:default"]
+}

@@ -1,0 +1,288 @@
+/*
+ * "Cam" (glass) design: Settings > General > Tasarım. Everything here is behind :root[data-style="glass"], which
+ * +page.svelte sets from settings.style (applyStyle in prefs.ts); the default "Neumorfik" look is app.css alone and does
+ * not read a single rule of this file. Same approach as PulseTray's glass.css (the family's look); it works with every
+ * theme (System / Dark / Light).
+ *
+ * How it works
+ *  - The Neumorphic shadows are tokens (--raised, --raised-sm, --inset, --inset-sm). Here they become glass: a hairline
+ *    edge + a top light line + a soft drop shadow for "raised", a darker see-through well for "inset". The small
+ *    controls fill themselves with a huge inset spread (it paints above the background, below the content and follows
+ *    the border radius), so the components need no change; --bg is transparent for the same reason.
+ *  - backdrop-filter only sees what the PAGE paints, never the desktop. So the window (.shell) paints its own static
+ *    scene (soft gradient blobs, no animation) and the cards above it are glass: a translucent fill + edge over that
+ *    scene. They are NOT blurred: the scene is so soft that a blur over it changes no visible pixel, but every blurred
+ *    panel costs the web view an extra pass on every frame it moves, and scrolling moves all of them. In PulseTray that
+ *    was 12.7 ms a frame instead of 1.6 ms over RDP (software compositing) and wheel scrolling stuttered. Only the
+ *    floating panels (tooltip, dialog and its backdrop) are blurred: they do not scroll. tests/glass.test.mjs holds
+ *    every stylesheet of the app to that.
+ *  - Text keeps WCAG AA on the cards and on the bare scene (tests/glass.test.mjs measures the worst spots); the accent
+ *    and the status colours (green / amber / red) stay the Neumorphic ones, only the text shades of the dark theme are
+ *    a little lighter for the lighter glass.
+ *  - The receiver's full-screen picture is Direct3D, not this page: nothing here touches it.
+ */
+
+/* ------------------------------------------------------------------ light */
+:root[data-style="glass"]:not([data-theme="dark"]) {
+  color-scheme: light;
+  --text: #1a1a1a;
+  --muted: #464646;
+  --accent-text: #0a5f4d;
+  --ok-text: #125f2e;
+  --warn-text: #823f06;
+  --bad-text: #9a1f18;
+
+  --bg: transparent;
+  --hi: rgba(255, 255, 255, 0.9);
+  --lo: rgba(40, 40, 40, 0.34);
+
+  /* the scene behind the glass: pastel sky / lavender / mint / a touch of peach on a pale NEUTRAL grey base */
+  --g-base: #ebebeb;
+  --g-scene:
+    radial-gradient(560px 420px at 0% 0%, rgba(120, 168, 255, 0.46), transparent 72%),
+    radial-gradient(480px 380px at 100% 4%, rgba(190, 154, 255, 0.38), transparent 72%),
+    radial-gradient(460px 360px at 100% 100%, rgba(108, 222, 190, 0.42), transparent 72%),
+    radial-gradient(420px 340px at 0% 100%, rgba(255, 192, 156, 0.34), transparent 72%),
+    radial-gradient(340px 280px at 52% 46%, rgba(150, 196, 255, 0.22), transparent 72%),
+    linear-gradient(165deg, #f1f1f1 0%, #e4e4e4 100%);
+  --g-card: linear-gradient(150deg, rgba(255, 255, 255, 0.66) 0%, rgba(255, 255, 255, 0.4) 100%);
+  --g-pop: linear-gradient(150deg, rgba(255, 255, 255, 0.92) 0%, rgba(247, 247, 247, 0.86) 100%);
+  --g-blur: blur(18px) saturate(1.6);
+  --g-solid: #ffffff;
+  --g-seg-on: rgba(255, 255, 255, 0.92);
+  --g-dim: rgba(40, 44, 52, 0.2);
+
+  --g-edge:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.72),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.98),
+    0 0 0 1px rgba(60, 60, 60, 0.1);
+  --g-drop: 0 12px 28px -10px rgba(30, 30, 30, 0.28), 0 2px 6px rgba(30, 30, 30, 0.08);
+  --raised: var(--g-edge), var(--g-drop);
+  --raised-sm:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.8),
+    inset 0 1px 0 #fff,
+    inset 0 0 0 999px rgba(255, 255, 255, 0.52),
+    0 0 0 1px rgba(60, 60, 60, 0.09),
+    0 2px 6px rgba(30, 30, 30, 0.12);
+  --raised-sm-hover:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.9),
+    inset 0 1px 0 #fff,
+    inset 0 0 0 999px rgba(255, 255, 255, 0.78),
+    0 0 0 1px rgba(60, 60, 60, 0.12),
+    0 3px 9px rgba(30, 30, 30, 0.16);
+  /* raised without the fill: for surfaces that paint their own colour (the accent button) */
+  --raised-sm-edge:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.38),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 0 0 1px rgba(20, 60, 50, 0.16),
+    0 3px 8px rgba(30, 30, 30, 0.16);
+  --inset:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.5),
+    inset 0 2px 6px rgba(30, 30, 30, 0.2),
+    inset 0 0 0 999px rgba(60, 60, 60, 0.07);
+  --inset-sm:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.5),
+    inset 0 1px 3px rgba(30, 30, 30, 0.18),
+    inset 0 0 0 999px rgba(60, 60, 60, 0.075);
+
+  --g-shell-edge: inset 0 0 0 1px rgba(60, 60, 60, 0.22), inset 0 1.5px 0 rgba(255, 255, 255, 0.9);
+  --g-thumb: rgba(60, 60, 60, 0.34);
+  /* the tray menu's card (its own transparent window: nothing behind it to be glass over) */
+  --g-menu: linear-gradient(160deg, #fafafa 0%, #ececec 100%);
+}
+
+/* ------------------------------------------------------------------ dark (neutral grey, only faint colour in the glows) */
+:root[data-style="glass"][data-theme="dark"] {
+  color-scheme: dark;
+  --text: #ececec;
+  --muted: #cbcbcb;
+  --accent-text: #4fe0c2;
+  --ok-text: #6ee398;
+  --warn-text: #ffbd80;
+  --bad-text: #ffa8a0;
+
+  --bg: transparent;
+  --hi: rgba(255, 255, 255, 0.14);
+  --lo: rgba(255, 255, 255, 0.24);
+
+  --g-base: #212121;
+  --g-scene:
+    radial-gradient(540px 400px at 0% 0%, rgba(108, 150, 255, 0.13), transparent 72%),
+    radial-gradient(460px 360px at 100% 4%, rgba(178, 136, 255, 0.11), transparent 72%),
+    radial-gradient(440px 340px at 100% 100%, rgba(58, 214, 182, 0.1), transparent 72%),
+    radial-gradient(400px 320px at 0% 100%, rgba(255, 122, 168, 0.08), transparent 72%),
+    radial-gradient(320px 260px at 52% 46%, rgba(255, 255, 255, 0.05), transparent 72%),
+    linear-gradient(165deg, #262626 0%, #1b1b1b 100%);
+  --g-card: linear-gradient(150deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 255, 255, 0.045) 100%);
+  --g-pop: linear-gradient(150deg, rgba(52, 52, 52, 0.95) 0%, rgba(38, 38, 38, 0.93) 100%);
+  --g-blur: blur(20px) saturate(1.5);
+  --g-solid: #d9d9d9;
+  --g-seg-on: rgba(255, 255, 255, 0.17);
+  --g-dim: rgba(0, 0, 0, 0.36);
+
+  --g-edge:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.11),
+    inset 0 1.5px 0 rgba(255, 255, 255, 0.2),
+    0 0 0 1px rgba(0, 0, 0, 0.45);
+  --g-drop: 0 12px 28px -8px rgba(0, 0, 0, 0.55), 0 2px 6px rgba(0, 0, 0, 0.3);
+  --raised: var(--g-edge), var(--g-drop);
+  --raised-sm:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.15),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 999px rgba(255, 255, 255, 0.075),
+    0 0 0 1px rgba(0, 0, 0, 0.35),
+    0 2px 6px rgba(0, 0, 0, 0.35);
+  --raised-sm-hover:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.2),
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    inset 0 0 0 999px rgba(255, 255, 255, 0.11),
+    0 0 0 1px rgba(0, 0, 0, 0.35),
+    0 3px 9px rgba(0, 0, 0, 0.4);
+  --raised-sm-edge:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 0 0 1px rgba(0, 0, 0, 0.4),
+    0 3px 8px rgba(0, 0, 0, 0.4);
+  --inset:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 2px 7px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 999px rgba(0, 0, 0, 0.24);
+  --inset-sm:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    inset 0 1px 3px rgba(0, 0, 0, 0.55),
+    inset 0 0 0 999px rgba(0, 0, 0, 0.22);
+
+  --g-shell-edge: inset 0 0 0 1px rgba(255, 255, 255, 0.12), inset 0 1.5px 0 rgba(255, 255, 255, 0.14);
+  --g-thumb: rgba(255, 255, 255, 0.26);
+  --g-menu: linear-gradient(160deg, #343434 0%, #232323 100%);
+}
+
+/* ------------------------------------------------------------------ the window: the scene and the glass cards */
+:root[data-style="glass"],
+:root[data-style="glass"] body {
+  background: var(--g-base);
+}
+:root[data-style="glass"] .shell {
+  background: var(--g-scene);
+  box-shadow: var(--g-shell-edge);
+}
+/* the cards of every page (status, link, lists, settings, the welcome cards): no backdrop-filter, they scroll with
+   the page (see the top of this file). A dialog is a card too, but a floating one (below). */
+:root[data-style="glass"] .shell .card:not(.dialog) {
+  background: var(--g-card);
+}
+
+/* ------------------------------------------------------------------ controls */
+:root[data-style="glass"] :is(.icon-btn, .btn:not(.primary)):hover:not(:disabled):not(:active) {
+  box-shadow: var(--raised-sm-hover);
+}
+/* a hovered button lights up instead of turning accent-coloured: accent text on the brighter pane would fall below
+   4.5:1 on the dark theme */
+:root[data-style="glass"] .btn:not(.primary):hover:not(:disabled) {
+  color: var(--text);
+}
+:root[data-style="glass"] .btn.danger:hover:not(:disabled) {
+  color: var(--bad-text);
+}
+/* the accent button keeps its own colour: the glass edge without the white fill */
+:root[data-style="glass"] .btn.primary {
+  box-shadow: var(--raised-sm-edge);
+}
+:root[data-style="glass"] .btn.primary:active:not(:disabled) {
+  box-shadow: var(--inset-sm);
+}
+:root[data-style="glass"] .seg button.on {
+  background: var(--g-seg-on);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    0 1px 4px rgba(0, 0, 0, 0.2);
+}
+:root[data-style="glass"]:not([data-theme="dark"]) .seg button.on {
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.95),
+    0 0 0 1px rgba(60, 60, 60, 0.1),
+    0 2px 6px rgba(30, 30, 30, 0.16);
+}
+/* the switch: a glass pill with a pearl thumb; on = tinted with the accent */
+:root[data-style="glass"] .switch i {
+  background: var(--g-solid);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+:root[data-style="glass"] .switch.on {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent),
+    inset 0 0 0 999px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+:root[data-style="glass"] .switch.on i {
+  background: var(--g-solid);
+  box-shadow:
+    0 1px 3px rgba(0, 0, 0, 0.35),
+    0 0 8px color-mix(in srgb, var(--accent) 50%, transparent);
+}
+/* the picked monitor (MonitorPicker): tinted with the accent instead of "raised" */
+:root[data-style="glass"] .opt.on {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent),
+    inset 0 0 0 999px color-mix(in srgb, var(--accent) 12%, transparent);
+}
+/* the weak-link banner: amber glass */
+:root[data-style="glass"] .banner {
+  background: color-mix(in srgb, var(--warn) 18%, transparent);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--warn) 50%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25),
+    0 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+/* ------------------------------------------------------------------ small details */
+/* the front screen of the logo needs a solid fill to cover the back one */
+:root[data-style="glass"] .bar .logo i:last-child {
+  background: var(--g-base);
+}
+/* the scrollbar thumb's border was the page colour; on glass the thumb floats on the scene instead */
+:root[data-style="glass"] ::-webkit-scrollbar-thumb {
+  background: var(--g-thumb);
+  border-color: transparent;
+  background-clip: padding-box;
+}
+:root[data-style="glass"] ::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+  background-clip: padding-box;
+}
+
+/* ------------------------------------------------------------------ floating panels (blur whatever is behind them) */
+:root[data-style="glass"] .tip,
+:root[data-style="glass"] .dialog {
+  background: var(--g-pop);
+  -webkit-backdrop-filter: var(--g-blur);
+  backdrop-filter: var(--g-blur);
+  box-shadow: var(--g-edge), 0 14px 30px -8px rgba(0, 0, 0, 0.35);
+}
+:root[data-style="glass"] .backdrop {
+  background: var(--g-dim);
+}
+
+/* ------------------------------------------------------------------ tray menu (routes/menu): its own window
+ * A transparent window with nothing of the page behind it, so a blur would see nothing: the card is an opaque glass
+ * pane (light edge on top, hairline around) instead of the window's scene. */
+:root[data-style="glass"] .shell[role="menu"] {
+  background: var(--g-menu);
+  box-shadow:
+    var(--g-shell-edge),
+    0 6px 20px rgba(0, 0, 0, 0.28);
+}
+:root[data-style="glass"] .shell[role="menu"] .item.strong {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+}
+:root[data-style="glass"] .shell[role="menu"] .item:hover,
+:root[data-style="glass"] .shell[role="menu"] .item:focus-visible {
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent);
+}
+:root[data-style="glass"] .shell[role="menu"] .item.danger:hover,
+:root[data-style="glass"] .shell[role="menu"] .item.danger:focus-visible {
+  background: color-mix(in srgb, var(--bad) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--bad) 35%, transparent);
+}

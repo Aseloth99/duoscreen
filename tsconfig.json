@@ -1,0 +1,17 @@
+{
+  "extends": "$app/tsconfig",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "sourceMap": true,
+    "strict": true,
+    "moduleResolution": "bundler"
+  },
+  // SvelteKit 3 writes the base config to node_modules/$app/tsconfig.json (svelte-kit sync, run by "prepare").
+  // TypeScript does not merge include/exclude from the base config, so they are listed here.
+  "include": ["src", "*"]
+}

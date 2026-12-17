@@ -1,0 +1,17 @@
+[package]
+name = "duo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DuoScreen diagnostics: list monitors/codecs, headless loopback test with injected loss"
+
+[[bin]]
+name = "duoscreen-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+duo-core = { path = "../duo-core" }
+duo-media = { path = "../duo-media" }
+duo-engine = { path = "../duo-engine" }

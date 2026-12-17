@@ -1,0 +1,347 @@
+/* DuoScreen: the family's neutral grey neumorphic look (tokens copied from PulseTray's app.css, no navy). */
+:root {
+  --bg: #e0e0e0;
+  --hi: #ffffff;
+  --lo: #bdbdbd;
+  --text: #1a1a1a;
+  --muted: #595959;
+  --accent: #1fb89a;
+  --accent-2: #4f86f7;
+  --ok: #3cc06a;
+  --warn: #f2994a;
+  --bad: #e5534b;
+  /* Colours for TEXT (the plain accents are for graphics; as text they are too light on the light theme). */
+  --accent-text: #0b6552;
+  --ok-text: #136430;
+  --warn-text: #8a4509;
+  --bad-text: #a8271f;
+  --on-accent: #ffffff;
+
+  --raised: 6px 6px 14px var(--lo), -6px -6px 14px var(--hi);
+  --raised-sm: 3px 3px 7px var(--lo), -3px -3px 7px var(--hi);
+  --inset: inset 4px 4px 8px var(--lo), inset -4px -4px 8px var(--hi);
+  --inset-sm: inset 2px 2px 4px var(--lo), inset -2px -2px 4px var(--hi);
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #2a2a2a;
+  --hi: #363636;
+  --lo: #1b1b1b;
+  --text: #e8e8e8;
+  --muted: #9b9b9b;
+  --accent: #3ad6b6;
+  --accent-2: #6c9bff;
+  --ok: #57d885;
+  --warn: #ffb066;
+  --bad: #ff7b72;
+  --accent-text: var(--accent);
+  --ok-text: var(--ok);
+  --warn-text: var(--warn);
+  --bad-text: #ff7b72;
+  --on-accent: #10231f;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.35;
+}
+body {
+  user-select: none;
+  -webkit-user-select: none;
+}
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: var(--bg);
+  cursor: pointer;
+}
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-text) 80%, transparent);
+  outline-offset: 1px;
+}
+
+/* family scrollbar: 10 px, radius 5, track/handle greys, accent on hover */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #a3a3a3;
+  border-radius: 5px;
+  border: 2px solid var(--bg);
+  min-height: 28px;
+}
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: #575757;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}
+
+/* ---- cards ---- */
+.card {
+  background: var(--bg);
+  border-radius: 18px;
+  box-shadow: var(--raised);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.card-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.well {
+  border-radius: 14px;
+  box-shadow: var(--inset-sm);
+  padding: 10px 12px;
+}
+.muted {
+  color: var(--muted);
+}
+.hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.tone-ok {
+  color: var(--ok-text);
+}
+.tone-warn {
+  color: var(--warn-text);
+}
+.tone-bad {
+  color: var(--bad-text);
+}
+.tone-muted {
+  color: var(--muted);
+}
+
+/* ---- buttons ---- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  box-shadow: var(--raised-sm);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    box-shadow 0.15s,
+    color 0.15s,
+    background-color 0.15s;
+}
+.btn:hover:not(:disabled) {
+  color: var(--accent-text);
+}
+.btn:active:not(:disabled) {
+  box-shadow: var(--inset-sm);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow:
+    var(--raised-sm),
+    inset 0 0 0 1px color-mix(in srgb, black 8%, transparent);
+}
+.btn.primary:hover:not(:disabled) {
+  color: var(--on-accent);
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
+.btn.danger {
+  color: var(--bad-text);
+}
+.btn.big {
+  min-height: 40px;
+  padding: 0 20px;
+  font-size: 14px;
+  border-radius: 12px;
+}
+.btn.sm {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  box-shadow: var(--raised-sm);
+  color: var(--muted);
+  flex: none;
+  transition:
+    box-shadow 0.15s,
+    color 0.15s;
+}
+.icon-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+.icon-btn:active:not(:disabled) {
+  box-shadow: var(--inset-sm);
+}
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ---- switch ---- */
+.switch {
+  width: 42px;
+  height: 24px;
+  border-radius: 12px;
+  box-shadow: var(--inset-sm);
+  padding: 3px;
+  flex: none;
+  display: block;
+}
+.switch i {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg);
+  box-shadow: var(--raised-sm);
+  transition:
+    transform 0.18s ease,
+    background 0.18s ease;
+}
+.switch.on i {
+  transform: translateX(18px);
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- segmented control ---- */
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: 12px;
+  box-shadow: var(--inset-sm);
+  gap: 2px;
+  max-width: 100%;
+}
+.seg button {
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--muted);
+  background: transparent;
+  white-space: nowrap;
+  transition:
+    color 0.15s,
+    background-color 0.15s;
+}
+.seg button:hover:not(.on):not(:disabled) {
+  color: var(--text);
+  background-color: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.seg button.on {
+  background: var(--bg);
+  box-shadow: var(--raised-sm);
+  color: var(--text);
+  font-weight: 600;
+}
+.seg button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- inputs (family: 36 px tall) ---- */
+.field {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 0;
+  background: var(--bg);
+  box-shadow: var(--inset-sm);
+  color: var(--text);
+  font: inherit;
+  min-width: 0;
+}
+.field::placeholder {
+  color: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+.field.bad {
+  box-shadow:
+    var(--inset-sm),
+    inset 0 0 0 1px var(--bad);
+}
+
+/* ---- badges ---- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--inset-sm);
+  color: var(--muted);
+}
+.badge.ok {
+  color: var(--ok-text);
+}
+.badge.accent {
+  color: var(--accent-text);
+}
+.badge.warn {
+  color: var(--warn-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}

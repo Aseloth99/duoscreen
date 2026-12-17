@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- DuoScreen: two overlapping screens (the main PC in blue, the extra display in teal), flat like the family's icons.
+       assets/icon-1024.png is drawn from the same geometry (see the scratchpad script make_icon.py). -->
+  <g transform="translate(12 25)">
+  <defs>
+    <mask id="cut">
+      <rect width="1024" height="1024" fill="#fff"/>
+      <rect x="300" y="380" width="648" height="464" rx="92" fill="#000"/>
+    </mask>
+  </defs>
+  <g mask="url(#cut)">
+    <rect x="72" y="150" width="640" height="456" rx="72" fill="#4f86f7"/>
+    <rect x="124" y="202" width="536" height="352" rx="36" fill="#dce7fd"/>
+  </g>
+  <rect x="320" y="400" width="608" height="424" rx="72" fill="#1fb89a"/>
+  <rect x="370" y="450" width="508" height="324" rx="34" fill="#e3f7f2"/>
+  <rect x="404" y="486" width="300" height="34" rx="17" fill="#1fb89a" opacity="0.55"/>
+  <rect x="404" y="548" width="420" height="34" rx="17" fill="#1fb89a" opacity="0.35"/>
+  <rect x="404" y="610" width="360" height="34" rx="17" fill="#1fb89a" opacity="0.35"/>
+  <rect x="404" y="672" width="240" height="34" rx="17" fill="#1fb89a" opacity="0.35"/>
+  </g>
+</svg>

@@ -1,0 +1,48 @@
+[package]
+name = "duo-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "DuoScreen: sender/receiver engines, sockets, discovery, pairing, watchdog"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+socket2.workspace = true
+ring.workspace = true
+duo-core = { path = "../duo-core" }
+# "Kodla Bağlan": the public relay (ntfy.sh, HTTPS) that carries the two sides' encrypted address lists; the same
+# client and version as the app's updater (3.6 would pull aws-lc-rs in, see src-tauri/Cargo.toml).
+ureq = "~3.5"
+
+# The capture / encode / decode / present pipelines and their Windows APIs: Windows only. The protocol half of the
+# engine also builds for the Android receiver (crates/duo-android).
+[target.'cfg(windows)'.dependencies]
+duo-media = { path = "../duo-media" }
+
+[target.'cfg(not(windows))'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies.windows]
+workspace = true
+features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_System_Threading",
+  "Win32_System_SystemInformation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_NetworkManagement_WiFi",
+  "Win32_Networking_WinSock",
+  # WSAIoctl (SIO_UDP_CONNRESET on the hole-punching sockets)
+  "Win32_System_IO",
+  "Win32_Networking_NetworkListManager",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+  "Win32_Storage_FileSystem",
+]
