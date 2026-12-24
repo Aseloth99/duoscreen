@@ -164,7 +164,10 @@
       {/if}
       {#if role === "sender" && s.encoder}
         <dt>{tr("encoder")}</dt>
-        <dd class="small">{s.encoder}</dd>
+        <dd class="small">
+          {s.encoder}
+          {#if s.encoderSoftware && app.caps.encoderFallback}<small class="tone-warn enc-note">{tr("encoderFallback")}</small>{/if}
+        </dd>
       {/if}
       {#if role === "receiver" && s.decoder}
         <dt>{tr("decoder")}</dt>
@@ -250,6 +253,10 @@
     font-weight: 600;
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+  .enc-note {
+    display: block;
+    margin-top: 2px;
   }
   dd.small {
     font-weight: 500;

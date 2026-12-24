@@ -56,6 +56,8 @@ pub struct SlotMeta {
     pub frame_id: u32,
     /// Capture time translated to this PC's clock (0 = unknown), for the capture -> shown latency.
     pub t_cap_local: u64,
+    /// When the whole frame had arrived (0 = unknown).
+    pub t_arrived: u64,
     pub t_decoded: u64,
 }
 
@@ -116,6 +118,11 @@ impl FrameSlots {
     fn seq(&self) -> u64 {
         self.state.lock().map(|s| s.seq).unwrap_or(0)
     }
+
+    /// The newest published slot (checks and tests read it back).
+    pub fn latest_slot(&self) -> Option<usize> {
+        self.state.lock().ok().and_then(|s| s.latest)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -137,6 +144,14 @@ pub struct PresentStats {
     pub latency_n: u64,
     /// Capture -> shown histogram in 2 ms steps (the last bucket = 62 ms and more).
     pub latency_hist: [u32; 32],
+    /// The parts of that latency, summed over `stage_n` pictures: until the frame had arrived, until it was decoded,
+    /// until it was shown (µs).
+    pub arrive_sum_us: u64,
+    pub decode_sum_us: u64,
+    pub show_sum_us: u64,
+    pub stage_n: u64,
+    /// Pictures that came late enough to be seen as a hitch (`duo_core::stages::LateWatch`).
+    pub late: u64,
     /// Longest time between two new pictures, and how often it was over 100 ms (a visible freeze).
     pub max_gap_us: u64,
     pub freezes: u64,
@@ -1292,6 +1307,7 @@ fn run(g: Arc<Gfx>, target: Target, shared: &Arc<PresentShared>) -> Result<Optio
     let mut last_overlay = (false, u64::MAX);
     let mut last_draw_us = 0u64;
     let mut last_new_us = 0u64;
+    let mut late = duo_core::stages::LateWatch::default();
     let frame_seq = || shared.slots.lock().ok().and_then(|s| s.as_ref().map(|s| s.seq())).unwrap_or(0);
     // a new window opens on its first frame (unless the session starts with the picture closed)
     let mut gate = ShowGate::default();
@@ -1450,6 +1466,13 @@ fn run(g: Arc<Gfx>, target: Target, shared: &Arc<PresentShared>) -> Result<Optio
                     st.latency_sum_us += l;
                     st.latency_n += 1;
                     st.latency_hist[((l / 2_000) as usize).min(31)] += 1;
+                    st.late += late.is_late(l) as u64;
+                    if m.t_arrived > 0 && m.t_arrived <= m.t_decoded && m.t_decoded <= t {
+                        st.arrive_sum_us += m.t_arrived.saturating_sub(m.t_cap_local);
+                        st.decode_sum_us += m.t_decoded - m.t_arrived;
+                        st.show_sum_us += t - m.t_decoded;
+                        st.stage_n += 1;
+                    }
                 }
                 if last_new_us > 0 {
                     let gap = t - last_new_us;

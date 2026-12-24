@@ -355,3 +355,31 @@ test("no virtual screen driver: the card offers the driver's official page and Y
   // the card only shows without a driver ("Genişlet" turns an existing virtual screen on by itself)
   assert.match(read("src/lib/SenderView.svelte"), /displayMode \?\? "auto"\) !== "mirror" && app\.virtualDisplay\?\.state === "none"/);
 });
+
+test("Ekran Boyutu: the choices keep the monitor's shape like the Rust side, and the lists agree", () => {
+  const o = opt;
+  // a 2880x1620 laptop: its own size, then the 16:9 sizes below it, largest first (not 2132x1200: no driver has it)
+  assert.deepEqual(
+    o.screenSizeChoices(2880, 1620, 0).map((c) => `${c.size}:${c.w}x${c.h}`),
+    ["0:2880x1620", "1440:2560x1440", "1080:1920x1080", "900:1600x900", "720:1280x720"],
+  );
+  // 16:10 has 1920x1200; a 3:2 Surface its own shape
+  assert.ok(o.screenSizeChoices(2560, 1600, 0).some((c) => c.w === 1920 && c.h === 1200));
+  assert.deepEqual(o.screenSizeChoices(2736, 1824, 0).slice(1, 4).map((c) => `${c.w}x${c.h}`), ["2700x1800", "2160x1440", "1800x1200"]);
+  // a 1080p monitor: only smaller sizes; 16:10 and portrait keep their shape
+  assert.deepEqual(o.screenSizeChoices(1920, 1080, 0).map((c) => c.size), [0, 900, 720]);
+  assert.deepEqual(o.sizedScreen(2560, 1600, 1200), { w: 1920, h: 1200 });
+  assert.deepEqual(o.sizedScreen(1600, 2560, 1200), { w: 1200, h: 1920 });
+  assert.equal(o.sizedScreen(1920, 1080, 1080), null, "not smaller: its own size");
+  // a stored choice that fits no more (another monitor) is still shown
+  assert.ok(o.screenSizeChoices(1920, 1080, 720).some((c) => c.size === 720));
+  assert.ok(o.screenSizeChoices(3840, 2160, 720).some((c) => c.size === 720), "720 is below the four nearest on 4K, still listed when chosen");
+  // the same list as duo-core's SCREEN_SIZES
+  const rust = read("crates/duo-core/src/config.rs").match(/pub const SCREEN_SIZES: \[u32; \d+\] = \[([^\]]+)\]/)[1].split(",").map((x) => Number(x.trim()));
+  assert.deepEqual([...o.SCREEN_SIZES], rust);
+  // the picture goes to the chosen monitor, else the primary
+  const mons = [{ id: "A", width: 1, height: 1, primary: false }, { id: "B", width: 2, height: 2, primary: true }];
+  assert.equal(o.presentMonitorOf(mons, "").id, "B");
+  assert.equal(o.presentMonitorOf(mons, "A").id, "A");
+  assert.equal(o.presentMonitorOf(mons, "gone").id, "B");
+});

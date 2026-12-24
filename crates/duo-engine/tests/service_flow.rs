@@ -1,7 +1,7 @@
 //! The whole app flow with two services in this process over 127.0.0.1 — what the two users do with the UI:
 //! pick roles, find the receiver, pair (both confirm the code), share, stop, share again, the receiver ends it.
 //! Synthetic picture and offscreen target: nothing is captured from or shown on this desktop. Autostart is a fake
-//! (never the registry). Ports: receiver 39503-39505, sender discovery 39510, sender media 39509.
+//! (never the registry). Ports: receiver 39643-39645, sender discovery 39650, sender media 39649.
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -37,10 +37,10 @@ fn opts(d: PathBuf) -> ServiceOptions {
         broadcast: false,
         probe_caps: true,
         offscreen: true,
-        query_port: 39510,
+        query_port: 39650,
         source_override: Some(SourceSpec::Synthetic { width: 1280, height: 720 }),
-        sender_media_port: Some(39509),
-        extra_targets: vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 39503)],
+        sender_media_port: Some(39649),
+        extra_targets: vec![SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 39643)],
         global_hotkey: false,
         display: std::sync::Arc::new(duo_media::vdisplay::ReadOnlyDisplay),
         driver_modes: std::sync::Arc::new(duo_media::vdisplay::OfferedModesOnly),
@@ -73,7 +73,7 @@ fn pair_share_stop_reconnect_and_receiver_ends() {
     let tx = Service::start(opts(ds.clone()), Box::new(FakeAutostart(Mutex::new(false)))).unwrap();
     for (svc, name) in [(&rx, "Salon"), (&tx, "Kasa")] {
         let mut s = svc.settings();
-        s.base_port = 39503;
+        s.base_port = 39643;
         s.device_name = name.into();
         svc.save_settings(s);
     }

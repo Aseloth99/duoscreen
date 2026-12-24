@@ -27,7 +27,8 @@ Görüntü ne web görünümünden ne de bir sunucudan geçer: doğrudan Direct3
 
 ## Öne çıkanlar
 
-- **Genişlet ya da yansıt.** Sanal ekran sürücüsü kuruluysa (bkz. [Gereksinimler](#gereksinimler)) alıcı, Windows'un diğer ekranların yanına yerleştirebildiği gerçek bir ek ekran olur ("Genişlet"); sürücü yoksa bir ekran yansıtılır. DuoScreen oturum başlarken sanal ekranı açar, alıcının çözünürlüğüne göre boyutlandırır ve oturum bitince yeniden kapatır.
+- **Genişlet ya da yansıt.** Sanal ekran sürücüsü kuruluysa (bkz. [Gereksinimler](#gereksinimler)) alıcı, Windows'un diğer ekranların yanına yerleştirebildiği gerçek bir ek ekran olur ("Genişlet"); sürücü yoksa bir ekran yansıtılır. DuoScreen oturum başlarken sanal ekranı açar, alıcının çözünürlüğüne göre boyutlandırır ve oturum bitince yeniden kapatır. Tepsi menüsü ikisi arasında tek tıkla geçer ("Ana Ekranı Yansıt" / "Ekranı Genişlet").
+- **Alıcıya özel Ekran Boyutu.** Her alıcı kendi ekranından daha küçük bir genişletilmiş ekran isteyebilir (örneğin 2880×1620 bir dizüstü için 1920×1080): Windows'un ölçeklendirmesine dokunmadan yazılar ve pencereler daha büyük görünür; her alıcı kendi seçimini saklar.
 - **Düşük gecikme.** Donanım H.264 ya da iki ekran kartı da yapabiliyorsa HEVC 4:4:4 ("Keskin Yazı"), Reed-Solomon hata düzeltme, kaybolan paketlerin yeniden gönderilmesi, hız sınırlamalı gönderim ve alıcının 250 ms'de bir gönderdiği raporlarla bit hızı ve kare hızı uyarlaması.
 - **Eşleştirme ve şifreleme.** Her kurulumun kendi Ed25519 kimliği vardır. Her bağlantıda yeni bir X25519 anahtar değişimi, dört mesajlık imzalı el sıkışma ve tekrar korumalı AES-256-GCM kullanılır; 6 haneli eşleştirme kodu iki tarafın anahtar özetinden çıkar, araya giren biri iki ekranda aynı kodu üretemez.
 - **Kodla Bağlan.** İki bilgisayar birbirini göremediğinde (istemci yalıtımlı kampüs Wi-Fi'si, iki ayrı ağ) 9 haneli bir kod diğer tarafı bulur ve bilgisayarlar doğrudan bağlanır (UDP delik açma). Herkese açık bir aktarıcıdan (ntfy.sh) yalnızca mühürlü adres listeleri geçer; görüntü asla geçmez.
@@ -42,7 +43,7 @@ Görüntü ne web görünümünden ne de bir sunucudan geçer: doğrudan Direct3
 
 - Aynı ağda (ya da kodla ulaşılabilen) **Windows 10 (1903 ya da sonrası) veya Windows 11** çalışan iki x64 bilgisayar.
 - **WebView2** (Windows 10 ve 11'de hazır gelir) ve **Media Foundation**. Windows'un "N" sürümlerinde Medya Özellik Paketi gerekir.
-- **Gönderici:** donanım video kodlayıcısı olan bir NVIDIA, AMD ya da Intel ekran kartı. **Alıcı:** donanım çözücü varsa o kullanılır, yoksa yazılımla çözülür.
+- **Gönderici:** donanım video kodlayıcısı olan bir NVIDIA, AMD ya da Intel ekran kartı (görüntünün olduğu ekran kartınınki kullanılır). Yoksa ya da "Yazılımla Kodla" açıksa Windows'un kendi H.264 kodlayıcısı işlemcide çalışır (en çok 1080p ve 60 fps). **Alıcı:** donanım çözücü varsa o kullanılır, yoksa yazılımla çözülür.
 - **"Genişlet" için:** bir sanal ekran sürücüsü, örneğin [VirtualDrivers/Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT lisanslı, ayrı bir proje). DuoScreen hiçbir sürücüyü içermez, kurmaz ya da değiştirmez: "Sürücüyü Kur" düğmesi yalnızca o projenin resmi sürümler sayfasını açar, kurulumu siz yaparsınız. Sürücü yoksa DuoScreen bir ekranı yansıtır (ek ekran için bir HDMI sahte ekran adaptörü de olur).
 - Wi-Fi ile çalışır; en az bir tarafta 5 GHz ya da kablo önerilir.
 

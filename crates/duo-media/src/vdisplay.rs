@@ -749,19 +749,6 @@ pub fn source_modes(gdi: &str) -> Vec<Mode> {
     out
 }
 
-/// The current mode of an active source (read only).
-pub fn current_mode(gdi: &str) -> Option<(Mode, (i32, i32))> {
-    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsExW, DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_FLAGS};
-    let name: Vec<u16> = gdi.encode_utf16().chain(Some(0)).collect();
-    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
-    let ok = unsafe { EnumDisplaySettingsExW(windows::core::PCWSTR(name.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm, ENUM_DISPLAY_SETTINGS_FLAGS(0)) };
-    if !ok.as_bool() {
-        return None;
-    }
-    let pos = unsafe { dm.Anonymous1.Anonymous2.dmPosition };
-    Some((Mode::new(dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency), (pos.x, pos.y)))
-}
-
 /// One monitor's mode and place (`ChangeDisplaySettingsEx` on that monitor alone; the others are not touched).
 fn set_mode(gdi: &str, mode: Mode, pos: (i32, i32)) -> Result<()> {
     use windows::Win32::Graphics::Gdi::*;

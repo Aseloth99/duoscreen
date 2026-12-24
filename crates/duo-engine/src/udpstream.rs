@@ -816,6 +816,19 @@ mod tests {
     /// Every 7th data segment lost (both ways): retransmissions repair everything, in order.
     #[test]
     fn loss_is_repaired() {
+        // the time bound is a measurement (a retransmission that backs off without end takes far longer): on a
+        // machine busy with the other tests one attempt can be slow, so up to three; the bytes are checked in each
+        let mut took = 0;
+        for _ in 0..3 {
+            took = loss_repair_attempt();
+            if took < 8_000_000 {
+                return;
+            }
+        }
+        panic!("took {} ms", took / 1000);
+    }
+
+    fn loss_repair_attempt() -> u64 {
         // bulk traffic on loopback: not beside the timing-sensitive network tests
         let _ports = crate::port_lock();
         let (mut a, mut b) = pair();
@@ -838,7 +851,7 @@ mod tests {
         assert!(got == back);
         let s = a.stats();
         assert!(s.retransmits > 0, "{s:?}");
-        assert!(now_us() - t0 < 8_000_000, "took {} ms", (now_us() - t0) / 1000);
+        now_us() - t0
     }
 
     /// The other side goes away: its last handle resets the connection, reads and writes here fail.

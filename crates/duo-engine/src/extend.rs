@@ -161,7 +161,20 @@ impl Extend {
                 // on already: ours from a session before (the grace period), or the user's own, used as it is
                 let p = &t.paths[i];
                 let r = p.rect.unwrap_or_default();
-                return Ok(Prepared { monitor: p.monitor_path.clone(), mode: Mode::new(r.w, r.h, p.hz), attached_by_app: st.memo.attached_by_app });
+                let cur = Mode::new(r.w, r.h, p.hz);
+                // ours, and the receiver now asks for another size ("Ekran Boyutu" changed, the session reconnected):
+                // the nearest mode the driver offers, as when it is turned on (a display the user turned on is never
+                // resized)
+                let target = want.filter(|_| st.memo.attached_by_app).and_then(|w| vdisplay::choose_mode(&self.api.modes(&p.gdi_name), w));
+                if let Some(m) = target.filter(|m| (m.width, m.height) != (cur.width, cur.height) || (m.hz != cur.hz && m.hz > 0)) {
+                    let others: Vec<_> = t.paths.iter().filter(|q| q.active && !q.virtual_target).filter_map(|q| q.rect).collect();
+                    // where it is now, if the new size still fits there
+                    let pos = place(&others, (m.width, m.height), Some((r.x, r.y)));
+                    if self.api.set_mode(&p.gdi_name, m, pos).is_ok() {
+                        return Ok(Prepared { monitor: p.monitor_path.clone(), mode: m, attached_by_app: true });
+                    }
+                }
+                return Ok(Prepared { monitor: p.monitor_path.clone(), mode: cur, attached_by_app: st.memo.attached_by_app });
             }
             VirtualTarget::Inactive(i) => i,
         };
@@ -398,6 +411,28 @@ mod tests {
         let m = Memo::load(&d.join(FILE));
         assert!(!m.attached_by_app);
         assert_eq!(m.position, Some((3440, 0)));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_new_screen_size_resizes_ours_on_the_reconnection() {
+        // "Ekran Boyutu" changed on the receiver: the session reconnects within the grace period with another size
+        let d = dir("e");
+        let fake = Arc::new(Fake::new(false));
+        let x = Extend::new(fake.clone(), Arc::new(vdisplay::OfferedModesOnly), &d);
+        x.prepare(Some(Mode::new(2560, 1440, 60))).unwrap();
+        assert_eq!(fake.on(), Some(DeskRect { x: 3440, y: 0, w: 2560, h: 1440 }));
+        x.session_ended(1_000, false);
+        let p = x.prepare(Some(Mode::new(1920, 1080, 60))).unwrap();
+        assert_eq!((p.mode, p.attached_by_app), (Mode::new(1920, 1080, 60), true));
+        assert_eq!(fake.on(), Some(DeskRect { x: 3440, y: 0, w: 1920, h: 1080 }), "resized where it was");
+        let st = x.status();
+        assert!(st.exact && st.width == 1920, "no 'Çözünürlüğü Ekle' for a size the driver offers: {st:?}");
+        assert_eq!(fake.log().last().map(String::as_str), Some("mode 1920x1080@60 at 3440,0"));
+        // the same size again: nothing changes
+        let n = fake.log().len();
+        x.prepare(Some(Mode::new(1920, 1080, 60))).unwrap();
+        assert_eq!(fake.log().len(), n);
         let _ = std::fs::remove_dir_all(&d);
     }
 

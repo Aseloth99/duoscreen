@@ -17,6 +17,8 @@ custom-protocol = ["tauri/custom-protocol"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+app-kit = { path = "../crates/app-kit" }
+app-shell = { path = "../crates/app-shell" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,27 +27,3 @@ tauri-plugin-single-instance = "2"
 duo-core = { path = "../crates/duo-core" }
 duo-engine = { path = "../crates/duo-engine" }
 duo-media = { path = "../crates/duo-media" }
-# Self-update (updater.rs), the same HTTP client as PulseTray's updater. 3.6 switched its default TLS crypto from ring
-# to aws-lc-rs (a C library that needs cmake to build and makes the exe bigger): stay on 3.5.
-ureq = "~3.5"
-url = "2"
-# SHA-256 of the downloaded exe (already used by duo-core for the handshake).
-ring.workspace = true
-# The tray menu's web view gives its memory back while it stays hidden (ICoreWebView2_19, tray.rs). Already in the
-# build through wry, same version (and the same windows crate) as PulseTray's.
-webview2-com = "0.39"
-
-[dependencies.windows]
-workspace = true
-# Win32_System_Threading: waiting for the previous process after an update (`--wait-pid`). Com, Shell,
-# PropertiesSystem, StructuredStorage: the unattended install's shortcuts and known folders (tektik.rs).
-features = [
-    "Win32_Foundation",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Registry",
-    "Win32_System_Threading",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_PropertiesSystem",
-    "Win32_UI_WindowsAndMessaging",
-]

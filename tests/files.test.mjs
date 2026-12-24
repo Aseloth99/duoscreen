@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lib, read } from "./load.mjs";
+import { lib, read, shared } from "./load.mjs";
 
 const files = await lib("files");
 const format = await lib("format");
@@ -89,8 +89,11 @@ test("mock: a send runs ~3 s and ends well; without a session it is refused with
   let s = await m.call("send_files", { paths: ["C:\\x\\rapor.pdf", "C:\\x\\Proje"] });
   assert.equal(s.files.active.name, "rapor.pdf");
   assert.equal((await m.call("send_files", { paths: ["b.txt"] })).files.last.reason, "fileErrBusy");
-  await new Promise((r) => setTimeout(r, 3300));
-  s = await m.call("get_state");
+  // (a busy computer runs timers late)
+  for (let i = 0; i < 100 && s.files.active; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+    s = await m.call("get_state");
+  }
   assert.equal(s.files.active, null);
   assert.deepEqual([s.files.last.ok, s.files.last.items, s.files.last.incoming], [true, 2, false]);
   s = await m.call("pick_files", { folders: true });
@@ -131,10 +134,12 @@ test("the file notice: its own window, made only when needed, never focused, nev
   const cap = JSON.parse(read("src-tauri/capabilities/default.json"));
   assert.ok(cap.windows.includes("toast"));
   const rust = read("src-tauri/src/toast.rs");
-  assert.ok(rust.includes(`pub const TOAST_EVENT: &str = "${backend.TOAST_EVENT}";`));
-  assert.match(rust, /SW_SHOWNOACTIVATE/);
+  const window = shared("app-shell/src/toast.rs");
+  assert.equal(backend.TOAST_EVENT, "duo://toast");
+  assert.match(window, /event\("toast"\)/);
+  assert.match(window, /SW_SHOWNOACTIVATE/);
   const lib = read("src-tauri/src/lib.rs");
-  assert.match(lib, /if cfg\.label == toast::TOAST_LABEL \{\s*continue;/, "not made at start-up");
+  assert.match(lib, /if cfg\.label == app_shell::toast::TOAST_LABEL \{\s*continue;/, "not made at start-up");
   // "Klasörü Aç" opens the folder, nothing else: no command opens a received file
   assert.doesNotMatch(lib + rust, /open_received_file|ShellExecute/);
   const page = read("src/routes/toast/+page.svelte");

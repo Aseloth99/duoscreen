@@ -4,7 +4,7 @@
  */
 import { fill, t, type Key, type Lang } from "./i18n";
 import type { UpdateStatus } from "./api";
-import { pctText } from "./format";
+import { pctText, rate, size } from "./format";
 
 // ---------------------------------------------------------------- versions
 
@@ -14,7 +14,7 @@ function parts(v: string): number[] | null {
   return t.split(".").map(Number);
 }
 
-/** `a` is a higher version than `b` ("1.0.10" > "1.0.9"; "1.0" == "1.0.0"); garbage is never newer. Like updater.rs. */
+/** `a` is a higher version than `b` ("1.0.10" > "1.0.9"; "1.0" == "1.0.0"); garbage is never newer. Like app-kit's updater.rs. */
 export function isNewer(a: string, b: string): boolean {
   const x = parts(a);
   const y = parts(b);
@@ -114,33 +114,18 @@ export function errorText(raw: string, lang: Lang): string {
 
 // ---------------------------------------------------------------- sizes and progress
 
-/** "800 B", "512 KB", "10.4 MB" (a point for decimals in both languages, like the rest of the app). */
-export function bytes(n: number): string {
-  if (!Number.isFinite(n) || n < 0) return "—";
-  if (n < 1024) return `${Math.round(n)} B`;
-  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  const mb = n / (1024 * 1024);
-  return `${mb < 100 ? mb.toFixed(1) : mb.toFixed(0)} MB`;
-}
-
-/** Download speed: "2.1 MB/s"; "" when not known. */
-export function rate(bytesPerSecond: number): string {
-  return bytesPerSecond > 0 && Number.isFinite(bytesPerSecond) ? `${bytes(bytesPerSecond)}/s` : "";
-}
-
 /** Whole percent of the download, or null when the size is not known. */
 export function percent(done: number, total: number): number | null {
   return total > 0 ? Math.min(100, Math.floor((done / total) * 100)) : null;
 }
 
-/** "45% · 4.7 MB / 10.4 MB · 2.1 MB/s" (Turkish "%45 · ..."); without a known size just what came so far. */
+/** "45% · 4.7 MB / 10.4 MB · 2.1 MB/s" (Turkish "%45 · ..."; the numbers as the app writes them); without a known size just what came so far. */
 export function progressText(done: number, total: number, speed: number, lang: Lang): string {
   const out: string[] = [];
   const pct = percent(done, total);
   if (pct !== null) out.push(pctText(pct, lang));
-  out.push(total > 0 ? `${bytes(done)} / ${bytes(total)}` : bytes(done));
-  const r = rate(speed);
-  if (r) out.push(r);
+  out.push(total > 0 ? `${size(done, lang)} / ${size(total, lang)}` : size(done, lang));
+  if (speed > 0 && Number.isFinite(speed)) out.push(rate(speed, lang));
   return out.join(" · ");
 }
 

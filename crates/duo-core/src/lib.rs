@@ -39,6 +39,7 @@ pub mod proto;
 pub mod punch;
 pub mod rate;
 pub mod rdv;
+pub mod stages;
 pub mod stats;
 pub mod stun;
 pub mod trust;

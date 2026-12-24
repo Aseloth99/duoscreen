@@ -1,13 +1,14 @@
 <script lang="ts">
   /** Link quality: a four-bar signal indicator with the grade in words, the numbers behind it and the last minute. */
-  import type { LinkStats } from "./api";
+  import type { LinkStats, Session } from "./api";
   import { GRADE_BARS, gradeKey, gradeTone, jitterTone, lossTone, rttTone } from "./link";
   import { ms, mbps } from "./format";
   import { tr, loss, pc } from "./tr";
   import { tip } from "./tip.svelte";
   import Spark from "./Spark.svelte";
+  import DelayBar from "./DelayBar.svelte";
 
-  let { link, live }: { link: LinkStats; live: boolean } = $props();
+  let { link, session, live }: { link: LinkStats; session: Session; live: boolean } = $props();
 
   const grade = $derived(live ? link.grade : "unknown");
   const bars = $derived(GRADE_BARS[grade]);
@@ -63,11 +64,13 @@
       <Spark values={link.history.rttMs} color="var(--accent-2)" minMax={10} label={tr("rtt")} value={ms(link.rttMs)} />
       <Spark values={link.history.bitrateMbps} color="var(--accent)" minMax={5} label={tr("bitrate")} value={mbps(link.bitrateMbps)} />
     </div>
+    <DelayBar {link} {session} />
     <div class="counters hint">
       <span>{tr("fecInUse")} <b>{pc(link.fecPct.toFixed(0))}</b></span>
       <span>{tr("recovered")} <b>{link.recovered}</b></span>
       <span>{tr("retransmits")} <b>{link.retransmits}</b></span>
       <span>{tr("keyframes")} <b>{link.keyframes}</b></span>
+      {#if link.lateMinute > 0}<span class:tone-warn={link.lateMinute >= 3} use:tip={tr("lateTip")}>{tr("late")} <b>{link.lateMinute}</b></span>{/if}
       {#if link.residualLossPct > 0}<span class="tone-warn">{tr("residualLoss")} <b>{loss(link.residualLossPct)}</b></span>{/if}
     </div>
   {:else}

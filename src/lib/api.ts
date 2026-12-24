@@ -87,6 +87,9 @@ export type StyleMode = "neumorphic" | "glass";
 /** "auto" = H.264 4:2:0 (every PC decodes it); "sharp" = "Keskin Yazı", HEVC 4:4:4 when both PCs support it. */
 /** What the tray's menu window shows (src-tauri/src/tray.rs `MenuState`; drawn by src/lib/traymenu.ts). */
 export interface TrayMenuState {
+  /** Sender with a virtual display driver: what is shared now ("extend" / "mirror"); the menu offers the other one.
+   * "" = no switch (a receiver, or no driver). */
+  displayMode: "extend" | "mirror" | "";
   /** The window is open: the first entry is "Gizle", otherwise "Göster". */
   windowVisible: boolean;
   role: Role;
@@ -164,8 +167,14 @@ export interface Settings {
   highPriority: boolean;
   /** Receiver: present without waiting for vsync (lower latency, may tear). Default false. */
   allowTearing: boolean;
+  /** Receiver: "Ekran Boyutu": the extended screen's shorter side the sender should make (0 = this monitor's own
+   * resolution; one of SCREEN_SIZES in options.ts). Smaller = everything looks larger. Default 0. */
+  screenSize: number;
   /** Receiver: decode in software even when the GPU could (troubleshooting). Default false. */
   softwareDecode: boolean;
+  /** Sender: "Yazılımla Kodla": Microsoft's H.264 encoder on the CPU instead of the graphics card's (troubleshooting;
+   * at most 1080p and 60 fps). The software encoder also steps in by itself when no hardware one opens. Default false. */
+  softwareEncode: boolean;
   /** Sender: "Diğer Bilgisayardan Kontrol": the receiver's mouse and keyboard may use the shared screen while its
    * full-screen picture has the focus. Default false. */
   allowInput: boolean;
@@ -205,6 +214,20 @@ export type LinkGrade = "unknown" | "excellent" | "good" | "fair" | "poor";
 /** Why the link looks weak; "" = no warning. "weak24" = jitter/loss typical for 2.4 GHz Wi-Fi or a far router. */
 export type LinkWarning = "" | "weak24" | "highLoss" | "highJitter" | "lowBandwidth";
 
+/** The parts of the picture's delay (ms), in the order it goes through them. */
+export interface Stages {
+  /** Both computers measured their half (an older version on the other side does not). */
+  known: boolean;
+  /** The sharing computer: capture and encoding. */
+  prepareMs: number;
+  /** Sending, travelling and repairing. */
+  networkMs: number;
+  /** The second computer: waiting for the decoder and decoding. */
+  decodeMs: number;
+  /** Waiting for the screen's next refresh. */
+  showMs: number;
+}
+
 export interface LinkStats {
   grade: LinkGrade;
   warning: LinkWarning;
@@ -226,6 +249,10 @@ export interface LinkStats {
   recovered: number;
   retransmits: number;
   keyframes: number;
+  /** Where the delay comes from, measured in the last second with a moving picture. */
+  stages: Stages;
+  /** Pictures that came late enough to be seen as a hitch, in the last minute. */
+  lateMinute: number;
   /** Last 60 samples (one per second) for the small charts: newest last. */
   history: { rttMs: number[]; lossPct: number[]; bitrateMbps: number[]; latencyMs: number[] };
 }
@@ -244,6 +271,8 @@ export interface Session {
   width: number;
   height: number;
   encoder: string;
+  /** Sender: the picture is encoded on the CPU (Microsoft's software H.264 encoder). */
+  encoderSoftware: boolean;
   decoder: string;
   /** i18n key (e.g. "errCapture", "errPeerRejected") or "" ; `errorDetail` carries the raw text for the tooltip. */
   error: string;
@@ -366,6 +395,10 @@ export interface Caps {
   decoders: string[];
   /** This PC can do its half of "Keskin Yazı" (encode on the sender, decode on the receiver). */
   sharpText: boolean;
+  /** Sender: the graphics card's encoder failed again and again in this run: the software one is used until restart. */
+  encoderFallback: boolean;
+  /** Sender: Windows' software H.264 encoder is there ("Yazılımla Kodla" can be offered). */
+  softwareEncoder: boolean;
 }
 
 /** "none": no virtual display driver; "off": a driver (and maybe its monitor) but the monitor is not part of the
@@ -530,7 +563,7 @@ export interface UpdateOffer {
 
 export type UpdatePhaseState = "idle" | "downloading" | "ready" | "installing" | "failed";
 
-/** Everything about updates (src-tauri/src/updatestate.rs `UpdateStatus`). */
+/** Everything about updates (app-kit's updatestate.rs `UpdateStatus`). */
 export interface UpdateStatus {
   /** The running version. */
   current: string;

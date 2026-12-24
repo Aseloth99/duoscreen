@@ -1,9 +1,9 @@
-//! Self-update against macik.com.tr, the same protocol and the same steps as PulseTray's updater:
+//! Self-update against macik.com.tr:
 //!
-//!   GET /api/updates/check?appName=DuoScreen&currentVersion=x.y.z
+//!   GET /api/updates/check?appName=SampleApp&currentVersion=x.y.z&...
 //!   -> { updateAvailable, version, download_url, release_notes, isMandatory, fileSize, checksum, notice }
 //!
-//! Only `appName` and `currentVersion` are sent. An app the server does not know yet answers
+//! The request carries the app's name and its version, nothing else. An app the server does not know yet answers
 //! `{"updateAvailable":false,"notice":null}`, which is simply "up to date".
 //!
 //! Three separate steps: `check` only asks (it returns an `Offer` for the UI), `download` fetches the exe in the
@@ -14,8 +14,12 @@
 //!
 //! The running exe can be renamed on Windows, so installing = write `<exe>.new`, rename the exe to `<exe>.old`, rename
 //! `.new` to the exe, start it with the same arguments. Any failure leaves the working exe where it was. The previous
-//! version then waits in `%LOCALAPPDATA%\com.duoscreen.app\update` until the new one has run for a minute
-//! (`startup_guard`, `confirm_healthy`): a new version that keeps dying at start is rolled back.
+//! version then waits in `%LOCALAPPDATA%\SampleApp\update` until the new one has run for a minute
+//! (`startup_guard`, `confirm_healthy`): a new version that keeps dying at start is rolled back. The folder and its
+//! files (`previous.exe`, `boot`, `skip`) are the ones the 1.x versions use, so 2.0 started by a 1.x update is on the
+//! same probation and a 2.0 that would not start puts 1.x back.
+//!
+//! The reply may also carry an announcement (`notice`, remote_notice.rs): it is kept for the window (`take_notice`).
 
 use serde::Serialize;
 use serde_json::Value;
@@ -25,11 +29,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const CHECK_URL: &str = "https://macik.com.tr/api/updates/check";
-pub const APP_ID: &str = "DuoScreen";
-/// Where the previous version waits after an update (`%LOCALAPPDATA%\<identifier>\update`).
-const IDENTIFIER: &str = "com.duoscreen.app";
 const ALLOWED_HOSTS: [&str; 1] = ["macik.com.tr"];
-/// The downloaded exe (DuoScreen.exe is ~10 MB; anything near this is not ours).
+/// The downloaded exe (the biggest of ours is ~75 MB; anything near this is not ours).
 const MAX_PKG: u64 = 300 * 1024 * 1024;
 /// Release notes are shown in a small box; a server that sends a book gets cut.
 const MAX_NOTES: usize = 20_000;
@@ -123,7 +124,7 @@ pub struct Offer {
     pub mandatory: bool,
 }
 
-/// An exe that is on disk (`%TEMP%\DuoScreen_Update.pkg`) and was checked while it came in.
+/// An exe that is on disk (`%TEMP%\SampleApp_Update.pkg`) and was checked while it came in.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Downloaded {
     pub version: String,
@@ -142,6 +143,8 @@ struct Reply {
     size: Option<u64>,
     sha256: Option<String>,
     mandatory: bool,
+    /// Optional announcement (validated by `remote_notice::parse_notice`).
+    notice: Option<Value>,
 }
 
 /// First of the names that is present and not null.
@@ -192,8 +195,7 @@ fn as_notes(v: &Value) -> String {
     s.trim().chars().take(MAX_NOTES).collect()
 }
 
-/// A reply that is not a JSON object is not a reply at all (an error page, `null`, a list...). The server's optional
-/// announcement (`notice`) is not used by DuoScreen.
+/// A reply that is not a JSON object is not a reply at all (an error page, `null`, a list...).
 fn parse_reply(v: &Value) -> Option<Reply> {
     if !v.is_object() {
         return None;
@@ -206,7 +208,15 @@ fn parse_reply(v: &Value) -> Option<Reply> {
         size: field(v, &["fileSize", "file_size"]).and_then(as_size),
         sha256: field(v, &["checksum"]).and_then(Value::as_str).and_then(normalize_checksum),
         mandatory: field(v, &["isMandatory", "is_mandatory"]).is_some_and(as_bool),
+        notice: v.get("notice").filter(|n| !n.is_null()).cloned(),
     })
+}
+
+/// The announcement of the last check that worked (None: there was none). The window shows it (remote_notice.rs).
+static NOTICE: std::sync::Mutex<Option<Value>> = std::sync::Mutex::new(None);
+
+pub fn last_notice() -> Option<Value> {
+    NOTICE.lock().ok().and_then(|n| n.clone())
 }
 
 /// The offer for this PC, or None (no update, not newer, no address, or a version that had to be rolled back).
@@ -277,7 +287,7 @@ fn agent(body: Duration) -> ureq::Agent {
         // Redirects are followed by hand so every hop can be validated.
         .max_redirects(0)
         .http_status_as_error(false)
-        .user_agent(format!("AppUpp/1.0 {APP_ID}-UpdateChecker"))
+        .user_agent(format!("AppUpp/1.0 {}-UpdateChecker", crate::app().name))
         .build()
         .into()
 }
@@ -321,7 +331,7 @@ const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(3), Duration::from_secs
 
 /// Worth asking again in a few seconds: a network failure (DNS, connection, timeout) or the server's 5xx / 408 /
 /// 429. Never an untrusted address or another 4xx.
-pub fn is_transient(e: &UpdErr) -> bool {
+fn is_transient(e: &UpdErr) -> bool {
     match e {
         UpdErr::Network(_) => true,
         UpdErr::Http(c) => *c == 408 || *c == 429 || (500..=599).contains(c),
@@ -355,6 +365,7 @@ pub fn check(current: &str) -> Result<Option<Offer>, String> {
 }
 
 /// `check` against any server (`base` = the check address without the query).
+#[allow(clippy::too_many_arguments)]
 fn check_at(
     base: &str,
     current: &str,
@@ -364,21 +375,23 @@ fn check_at(
     sleep: impl FnMut(Duration),
     skipped: Option<&str>,
 ) -> Result<Option<Offer>, String> {
-    // Only the app's name and its version: no id, no usage, nothing that tells PCs apart.
-    let url = format!("{base}?appName={APP_ID}&currentVersion={current}");
+    // The app's name and its version, nothing else.
+    let url = format!("{base}?appName={}&currentVersion={current}", crate::app().name);
     let text = with_retry(delays, sleep, || {
         let mut resp = get(agent, &url, allow)?;
         resp.body_mut().read_to_string().map_err(|e| UpdErr::Network(e.to_string()))
     })
     .map_err(|e| e.to_string())?;
     let body: Value = serde_json::from_str(&text).map_err(|_| "the update server sent an unexpected reply".to_string())?;
-    let reply = parse_reply(&body).ok_or("the update server sent an unexpected reply")?;
+    let mut reply = parse_reply(&body).ok_or("the update server sent an unexpected reply")?;
+    if let Ok(mut n) = NOTICE.lock() {
+        *n = reply.notice.take();
+    }
     let offer = make_offer(reply, current, skipped);
-    if let Some(o) = &offer {
-        if !allow(&o.url) {
+    if let Some(o) = &offer
+        && !allow(&o.url) {
             return Err(format!("server offered an untrusted download url: {}", o.url));
         }
-    }
     Ok(offer)
 }
 
@@ -406,12 +419,12 @@ impl Throttle {
 
 /// A Windows executable starts with `MZ`. Anything else (an HTML error page with status 200, say) is refused at the
 /// first bytes.
-pub fn looks_like_exe(head: &[u8]) -> bool {
+fn looks_like_exe(head: &[u8]) -> bool {
     head.starts_with(b"MZ")
 }
 
-pub fn package_path() -> PathBuf {
-    std::env::temp_dir().join(format!("{APP_ID}_Update.pkg"))
+fn package_path() -> PathBuf {
+    std::env::temp_dir().join(format!("{}_Update.pkg", crate::app().name))
 }
 
 /// A download (or half of one) that an earlier run left in %TEMP% (the app was quit while it waited for the session
@@ -492,7 +505,7 @@ fn stream_to_file(
     }
 }
 
-/// Fetches the offered exe into `%TEMP%\DuoScreen_Update.pkg` (written as `.part` first). `progress(done, total)` is
+/// Fetches the offered exe into `%TEMP%\SampleApp_Update.pkg` (written as `.part` first). `progress(done, total)` is
 /// called for every chunk (the caller thins it out); `cancel` stops it. Total is 0 when nobody knows the size.
 pub fn download(offer: &Offer, cancel: &AtomicBool, progress: impl FnMut(u64, u64)) -> Result<Downloaded, UpdErr> {
     download_to(offer, &package_path(), &agent(DOWNLOAD_BODY), &validate_url, cancel, progress)
@@ -544,7 +557,7 @@ fn download_to(
 /// The folder of the exe must take the new exe (`.new` next to it): better to find out before downloading.
 pub fn check_writable(exe: &Path) -> Result<(), UpdErr> {
     let dir = exe.parent().ok_or_else(|| UpdErr::NotWritable("no folder".into()))?;
-    let probe = dir.join(format!("{APP_ID}.write-test"));
+    let probe = dir.join(format!("{}.write-test", crate::app().name));
     let result = std::fs::File::create(&probe).and_then(|mut f| f.write_all(b"x"));
     let _ = std::fs::remove_file(&probe);
     result.map_err(|e| UpdErr::NotWritable(e.to_string()))
@@ -567,7 +580,7 @@ pub fn pe_machine(head: &[u8]) -> Option<u16> {
 }
 
 /// The downloaded bytes, if they are a real Windows executable ("MZ" alone is not enough).
-pub fn exe_from_package(bytes: Vec<u8>) -> Result<Vec<u8>, UpdErr> {
+fn exe_from_package(bytes: Vec<u8>) -> Result<Vec<u8>, UpdErr> {
     if !looks_like_exe(&bytes) {
         return Err(UpdErr::Package("not an exe".into()));
     }
@@ -582,7 +595,7 @@ pub fn exe_from_package(bytes: Vec<u8>) -> Result<Vec<u8>, UpdErr> {
 
 /// A running exe can be renamed on Windows, so: write `.new`, move current to `.old`, move `.new` in.
 /// Rolls back if the final rename fails.
-pub fn swap_exe(current: &Path, data: &[u8]) -> Result<(), UpdErr> {
+fn swap_exe(current: &Path, data: &[u8]) -> Result<(), UpdErr> {
     swap_exe_with(current, data, |from, to| std::fs::rename(from, to))
 }
 
@@ -628,10 +641,22 @@ pub enum Guard {
 const MAX_PROBATION_STARTS: u32 = 2;
 
 /// Where the previous version and the start count wait out the probation: not beside the exe, which a portable app
-/// keeps on the desktop or in Downloads, where a `DuoScreen.exe.old` is just clutter. None: beside the exe after all.
+/// keeps on the desktop or in Downloads, where a `SampleApp.exe.old` is just clutter. None: beside the exe after all.
+/// A copy started with `SAMPLEAPP_HOME` (a test or a developer's build) keeps them under that folder: it must never
+/// count the probation starts of, or roll back, the SampleApp installed on the same PC.
 fn keep_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(IDENTIFIER).join("update");
+    let dir = keep_dir_for(crate::app().env("HOME"), std::env::var_os("LOCALAPPDATA"))?;
     std::fs::create_dir_all(&dir).ok().map(|_| dir)
+}
+
+fn keep_dir_for(home: Option<std::ffi::OsString>, local_app_data: Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match home {
+        Some(h) => Some(PathBuf::from(h).join("update")),
+        None => {
+            let app = crate::app();
+            Some(PathBuf::from(local_app_data?).join(if app.folder.is_empty() { app.name } else { app.folder }).join("update"))
+        }
+    }
 }
 
 /// The previous version and the start count: in `keep` if there is one, else beside the exe.
@@ -665,20 +690,63 @@ fn move_out(exe: &Path, keep: &Path) {
     }
 }
 
-/// Called first thing at start-up. True = this version was rolled back and the previous one started instead: exit.
-pub fn startup_guard() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    if guard_at(&exe, keep_dir().as_deref(), env!("CARGO_PKG_VERSION")) != Guard::RolledBack {
+/// The running exe is still on probation after an update (its previous version is kept).
+pub fn on_probation(exe: &Path) -> bool {
+    probation_files(exe, keep_dir().as_deref()).0.exists() || with_suffix(exe, ".old").exists()
+}
+
+/// Called first thing at start-up by an app that lives in the tray. True = this version was rolled back and the previous
+/// one started instead (hidden): exit.
+///
+/// Only one start at a time counts: a second one (the app is running, or several files were opened at once) hands over
+/// to the first and says nothing about the new version. `identifier`: this app's, a test copy has its own.
+pub fn startup_guard(identifier: &str) -> bool {
+    #[cfg(windows)]
+    if !alone(identifier) {
         return false;
     }
+    guard(&["--minimized".into()])
+}
+
+/// The same for an app that shows files and ends with its last window; `args` = this process's. Called only by the
+/// process that stays (not by one that hands its files to it). What was to be opened is opened by the version that
+/// came back.
+pub fn startup_guard_showing(args: &[String]) -> bool {
+    let files: Vec<String> = args.iter().skip(1).filter(|a| !a.starts_with("--") && Path::new(a).exists()).cloned().collect();
+    guard(&files)
+}
+
+fn guard(again: &[String]) -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    if guard_at(&exe, keep_dir().as_deref(), crate::app().version) != Guard::RolledBack {
+        return false;
+    }
+    let _ = start(&exe, again);
+    true
+}
+
+/// Starts an exe that has nothing to do with this process's console.
+fn start(exe: &Path, args: &[String]) -> std::io::Result<()> {
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        let _ = std::process::Command::new(&exe).arg("--minimized").creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn();
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
     }
-    true
+    cmd.spawn().map(|_| ())
+}
+
+/// True for the first process of this app, as long as it lives.
+#[cfg(windows)]
+fn alone(identifier: &str) -> bool {
+    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::System::Threading::CreateMutexW;
+    let name = windows::core::HSTRING::from(format!("{identifier}-start"));
+    // SAFETY: a zero-terminated name; the handle stays open until the process ends, on purpose.
+    unsafe { CreateMutexW(None, false, &name).is_err() || GetLastError() != ERROR_ALREADY_EXISTS }
 }
 
 fn guard_at(exe: &Path, keep: Option<&Path>, version: &str) -> Guard {
@@ -732,6 +800,19 @@ pub fn confirm_healthy() -> bool {
 /// installs an update: by then the exe on disk is already the NEW one and its `.old` / `.boot` must stay.
 pub fn healthy_on_exit(uptime: Duration, exiting_for_update: bool) -> bool {
     !exiting_for_update && uptime >= Duration::from_secs(10)
+}
+
+/// A clean end before anything could be seen proves nothing, but it is no failure either: this start is not counted.
+pub fn not_a_start() {
+    if let Ok(exe) = std::env::current_exe() {
+        uncount(&probation_files(&exe, keep_dir().as_deref()).1);
+    }
+}
+
+fn uncount(boot: &Path) {
+    if let Some(n) = std::fs::read_to_string(boot).ok().and_then(|s| s.trim().parse::<u32>().ok()).filter(|n| *n > 0) {
+        let _ = std::fs::write(boot, (n - 1).to_string());
+    }
 }
 
 fn clean_at(exe: &Path, keep: Option<&Path>) -> bool {
@@ -825,6 +906,13 @@ pub fn relaunch_args(original: &[String], pid: u32, from_version: &str, minimize
     out
 }
 
+/// The same for an app that shows files: the new exe opens what is open now.
+pub fn relaunch_args_showing(shown: &[String], pid: u32, from_version: &str) -> Vec<String> {
+    let mut out: Vec<String> = ["--wait-pid".into(), pid.to_string(), "--updated".into(), from_version.into()].into();
+    out.extend(shown.iter().cloned());
+    out
+}
+
 /// Puts the verified download in place of `exe` (the running one). On any error `exe` is still the old, working one.
 fn install_into(exe: &Path, pkg: &Downloaded) -> Result<(), UpdErr> {
     // The file may have waited in %TEMP% for hours (until a session ended): check it is still exactly what came in.
@@ -839,14 +927,13 @@ fn install_into(exe: &Path, pkg: &Downloaded) -> Result<(), UpdErr> {
     }
     let data = exe_from_package(bytes)?;
 
-    // An exe for another CPU architecture would leave this PC without a working DuoScreen.
+    // An exe for another CPU architecture would leave this PC without a working SampleApp.
     let mut head = vec![0u8; 4096];
     let n = std::fs::File::open(exe).and_then(|mut f| f.read(&mut head))?;
-    if let (Some(mine), Some(theirs)) = (pe_machine(&head[..n]), pe_machine(&data)) {
-        if mine != theirs {
+    if let (Some(mine), Some(theirs)) = (pe_machine(&head[..n]), pe_machine(&data))
+        && mine != theirs {
             return Err(UpdErr::Arch);
         }
-    }
 
     swap_exe(exe, &data)?;
     let _ = std::fs::remove_file(&pkg.path);
@@ -857,22 +944,26 @@ fn install_into(exe: &Path, pkg: &Downloaded) -> Result<(), UpdErr> {
 pub fn install_and_relaunch(pkg: &Downloaded, from_version: &str, minimized: bool) -> Result<(), UpdErr> {
     let exe = std::env::current_exe()?;
     install_into(&exe, pkg)?;
-    let args = relaunch_args(&std::env::args().collect::<Vec<_>>(), std::process::id(), from_version, minimized);
-    let mut cmd = std::process::Command::new(&exe);
-    cmd.args(args);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    start_new(&exe, &relaunch_args(&std::env::args().collect::<Vec<_>>(), std::process::id(), from_version, minimized))
+}
+
+/// Install the verified download, then start the new exe with these files (None: nobody waits for it).
+pub fn install_and_show(pkg: &Downloaded, from_version: &str, back: Option<&[String]>) -> Result<(), UpdErr> {
+    let exe = std::env::current_exe()?;
+    install_into(&exe, pkg)?;
+    match back {
+        Some(shown) => start_new(&exe, &relaunch_args_showing(shown, std::process::id(), from_version)),
+        None => Ok(()),
     }
-    if let Err(e) = cmd.spawn() {
-        // The new exe is in place but would not start: put the old one back, so this PC keeps a DuoScreen that runs.
-        let old = with_suffix(&exe, ".old");
-        let new = with_suffix(&exe, ".new");
-        if std::fs::rename(&exe, &new).is_ok() && std::fs::rename(&old, &exe).is_err() {
-            let _ = std::fs::rename(&new, &exe);
+}
+
+fn start_new(exe: &Path, args: &[String]) -> Result<(), UpdErr> {
+    if let Err(e) = start(exe, args) {
+        // The new exe is in place but would not start: put the old one back, so this PC keeps an app that runs.
+        let old = with_suffix(exe, ".old");
+        let new = with_suffix(exe, ".new");
+        if std::fs::rename(exe, &new).is_ok() && std::fs::rename(&old, exe).is_err() {
+            let _ = std::fs::rename(&new, exe);
         }
         let _ = std::fs::remove_file(&new);
         return Err(e.into());
@@ -882,6 +973,16 @@ pub fn install_and_relaunch(pkg: &Downloaded, from_version: &str, minimized: boo
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_test_copy_keeps_its_probation_files_in_its_own_folder() {
+        use std::ffi::OsString;
+        let home = keep_dir_for(Some(OsString::from(r"C:\t\fk")), Some(OsString::from(r"C:\Users\u\AppData\Local")));
+        assert_eq!(home, Some(PathBuf::from(r"C:\t\fk").join("update")));
+        let real = keep_dir_for(None, Some(OsString::from(r"C:\Users\u\AppData\Local")));
+        assert_eq!(real, Some(PathBuf::from(r"C:\Users\u\AppData\Local").join("SampleApp").join("update")));
+        assert_eq!(keep_dir_for(None, None), None);
+    }
     use super::*;
     use serde_json::json;
     use std::io::{BufRead, BufReader};
@@ -913,10 +1014,10 @@ mod tests {
     #[test]
     fn url_policy() {
         for ok in [
-            "https://macik.com.tr/d/DuoScreen.exe",
+            "https://macik.com.tr/d/SampleApp.exe",
             "https://cdn.macik.com.tr/a.exe",
             "https://macik.com.tr:443/a.exe",
-            "https://macik.com.tr/Pages/AppDownload?slug=duoscreen&file=DuoScreen.exe",
+            "https://macik.com.tr/Pages/AppDownload?slug=sampleapp&file=SampleApp.exe",
         ] {
             assert!(validate_url(ok), "{ok}");
         }
@@ -948,22 +1049,11 @@ mod tests {
 
     /// The updater compares Cargo's version; the UI and the publishing script read tauri.conf.json / the exe's
     /// FileVersion and package.json. If they ever disagree the same build would be "updated" to itself again and again.
-    #[test]
-    fn all_three_version_numbers_agree() {
-        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        let pkg: Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
-        assert_eq!(conf["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
-        assert_eq!(pkg["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
-        assert_eq!(conf["identifier"].as_str(), Some(IDENTIFIER), "the folder the previous version waits in");
-    }
-
-    // ---------------------------------------------------------------- the server's answer
-
     fn offer_json() -> Value {
         json!({
             "updateAvailable": true,
             "version": "1.2.0",
-            "download_url": "https://macik.com.tr/Pages/AppDownload?slug=duoscreen&file=DuoScreen.exe",
+            "download_url": "https://macik.com.tr/Pages/AppDownload?slug=sampleapp&file=SampleApp.exe",
             "release_notes": "1.2.0\n- Yeni\n\n1.1.0\n- Eski",
             "isMandatory": false,
             "fileSize": 10_455_552u64,
@@ -977,7 +1067,7 @@ mod tests {
 
     #[test]
     fn the_answer_for_an_app_the_server_does_not_know_is_just_up_to_date() {
-        // What macik.com.tr answers for DuoScreen today (read Dec 10 2026).
+        // What macik.com.tr answers for SampleApp today (read Dec 10 2026).
         let v: Value = serde_json::from_str(r#"{"updateAvailable":false,"notice":null}"#).unwrap();
         let r = parse_reply(&v).expect("a valid reply");
         assert!(!r.available);
@@ -994,7 +1084,7 @@ mod tests {
         assert_eq!(o.size, Some(10_455_552));
         assert_eq!(o.sha256, Some("a".repeat(64)));
         assert!(!o.mandatory);
-        assert!(o.url.ends_with("file=DuoScreen.exe"));
+        assert!(o.url.ends_with("file=SampleApp.exe"));
         // what the UI gets: no address, no checksum
         let ui = serde_json::to_value(&o).unwrap();
         assert_eq!(
@@ -1221,13 +1311,13 @@ mod tests {
         let m = mock(vec![("/api/updates/check", vec![ok(r#"{"updateAvailable":false,"notice":null}"#)])]);
         let got = check_at(&m.url("/api/updates/check"), "1.0.0", &test_agent(), &local, &NO_WAIT, |_| {}, None);
         assert_eq!(got, Ok(None));
-        assert_eq!(m.requests(), ["/api/updates/check?appName=DuoScreen&currentVersion=1.0.0"], "no usage, no id, nothing else");
+        assert_eq!(m.requests(), ["/api/updates/check?appName=SampleApp&currentVersion=1.0.0"], "nothing else");
     }
 
     #[test]
     fn the_check_through_the_mock_server_returns_the_offer() {
         let reply = json!({
-            "updateAvailable": true, "version": "1.0.1", "download_url": "http://127.0.0.1:1/dl/DuoScreen.exe",
+            "updateAvailable": true, "version": "1.0.1", "download_url": "http://127.0.0.1:1/dl/SampleApp.exe",
             "release_notes": "1.0.1\nDüzeltmeler", "checksum": "b".repeat(64), "fileSize": 123,
         });
         let m = mock(vec![("/check", vec![ok(reply.to_string())])]);
@@ -1264,16 +1354,16 @@ mod tests {
     fn a_download_from_the_mock_server_is_verified_and_lands_in_the_package_file() {
         let dir = temp("dl_ok");
         let exe = fake_pe(0x8664, &vec![9u8; 300_000]);
-        let m = mock(vec![("/dl/DuoScreen.exe", vec![ok(exe.clone())])]);
-        let pkg = dir.join("DuoScreen_Update.pkg");
+        let m = mock(vec![("/dl/SampleApp.exe", vec![ok(exe.clone())])]);
+        let pkg = dir.join("SampleApp_Update.pkg");
         let mut seen = Vec::new();
-        let got = download_to(&offer_for(m.url("/dl/DuoScreen.exe"), &exe), &pkg, &test_agent(), &local, &AtomicBool::new(false), |d, t| seen.push((d, t)))
+        let got = download_to(&offer_for(m.url("/dl/SampleApp.exe"), &exe), &pkg, &test_agent(), &local, &AtomicBool::new(false), |d, t| seen.push((d, t)))
             .unwrap();
         assert_eq!((got.version.as_str(), got.path.as_path(), got.sha256.clone()), ("1.0.1", pkg.as_path(), sha_hex(&exe)));
         assert_eq!(std::fs::read(&pkg).unwrap(), exe);
         assert!(!with_suffix(&pkg, ".part").exists());
         assert_eq!(*seen.last().unwrap(), (exe.len() as u64, exe.len() as u64), "ends at 100 %");
-        assert!(m.requests()[0].starts_with("/dl/DuoScreen.exe?_t="), "a cache-busting query: {:?}", m.requests());
+        assert!(m.requests()[0].starts_with("/dl/SampleApp.exe?_t="), "a cache-busting query: {:?}", m.requests());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1282,7 +1372,7 @@ mod tests {
         let dir = temp("dl_sha");
         let exe = fake_pe(0x8664, b"-the-real-one");
         let m = mock(vec![("/dl", vec![ok(fake_pe(0x8664, b"-tampered"))])]);
-        let pkg = dir.join("DuoScreen_Update.pkg");
+        let pkg = dir.join("SampleApp_Update.pkg");
         let got = download_to(&offer_for(m.url("/dl"), &exe), &pkg, &test_agent(), &local, &AtomicBool::new(false), |_, _| {});
         assert_eq!(got, Err(UpdErr::Checksum));
         assert!(!pkg.exists() && !with_suffix(&pkg, ".part").exists());
@@ -1309,13 +1399,13 @@ mod tests {
     #[test]
     fn download_install_and_swap_end_to_end_in_a_temp_folder() {
         let dir = temp("e2e");
-        let exe_path = dir.join("DuoScreen.exe");
+        let exe_path = dir.join("SampleApp.exe");
         let old = fake_pe(0x8664, b"-1.0.0");
         std::fs::write(&exe_path, &old).unwrap();
         let new = fake_pe(0x8664, b"-1.0.1");
         let m = mock(vec![("/dl", vec![ok(new.clone())])]);
         check_writable(&exe_path).unwrap();
-        let pkg = download_to(&offer_for(m.url("/dl"), &new), &dir.join("DuoScreen_Update.pkg"), &test_agent(), &local, &AtomicBool::new(false), |_, _| {}).unwrap();
+        let pkg = download_to(&offer_for(m.url("/dl"), &new), &dir.join("SampleApp_Update.pkg"), &test_agent(), &local, &AtomicBool::new(false), |_, _| {}).unwrap();
         install_into(&exe_path, &pkg).unwrap();
         assert_eq!(std::fs::read(&exe_path).unwrap(), new);
         assert_eq!(std::fs::read(with_suffix(&exe_path, ".old")).unwrap(), old, "the previous version waits for the guard");
@@ -1333,7 +1423,7 @@ mod tests {
     // ---------------------------------------------------------------- the stream itself
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("duo_upd_{}_{name}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kit_upd_{}_{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -1441,7 +1531,7 @@ mod tests {
     // ---------------------------------------------------------------- installing, swapping, rolling back
 
     fn fake_download(dir: &Path, data: &[u8]) -> Downloaded {
-        let path = dir.join("DuoScreen_Update.pkg");
+        let path = dir.join("SampleApp_Update.pkg");
         std::fs::write(&path, data).unwrap();
         Downloaded { version: "2.0.0".into(), path, sha256: sha_hex(data) }
     }
@@ -1463,7 +1553,7 @@ mod tests {
     #[test]
     fn swap_replaces_and_keeps_old() {
         let dir = temp("swap");
-        let exe = dir.join("DuoScreen.exe");
+        let exe = dir.join("SampleApp.exe");
         std::fs::write(&exe, b"MZ-old").unwrap();
         swap_exe(&exe, b"MZ-new").unwrap();
         assert_eq!(std::fs::read(&exe).unwrap(), b"MZ-new");
@@ -1475,7 +1565,7 @@ mod tests {
     #[test]
     fn a_swap_that_fails_halfway_puts_the_working_exe_back() {
         let dir = temp("swap_fail");
-        let exe = dir.join("DuoScreen.exe");
+        let exe = dir.join("SampleApp.exe");
         let failing_at = |n: usize| {
             let mut calls = 0;
             move |from: &Path, to: &Path| {
@@ -1507,9 +1597,9 @@ mod tests {
     #[test]
     fn an_unwritable_folder_is_found_before_downloading_and_stops_the_install() {
         let dir = temp("writable");
-        assert!(check_writable(&dir.join("DuoScreen.exe")).is_ok());
-        assert!(!dir.join(format!("{APP_ID}.write-test")).exists(), "the probe file is gone again");
-        let missing = dir.join("no-such-folder").join("DuoScreen.exe");
+        assert!(check_writable(&dir.join("SampleApp.exe")).is_ok());
+        assert!(!dir.join("SampleApp.write-test").exists(), "the probe file is gone again");
+        let missing = dir.join("no-such-folder").join("SampleApp.exe");
         assert!(matches!(check_writable(&missing), Err(UpdErr::NotWritable(_))));
         // swap into a folder that can't take the .new: NotWritable, nothing else touched
         assert!(matches!(swap_exe(&missing, b"MZ-new"), Err(UpdErr::NotWritable(_))));
@@ -1521,7 +1611,7 @@ mod tests {
     fn an_exe_another_program_holds_is_not_replaced_and_keeps_working() {
         use std::os::windows::fs::OpenOptionsExt;
         let dir = temp("held");
-        let exe = dir.join("DuoScreen.exe");
+        let exe = dir.join("SampleApp.exe");
         let old = fake_pe(0x8664, b"-old");
         std::fs::write(&exe, &old).unwrap();
         let pkg = fake_download(&dir, &fake_pe(0x8664, b"-new"));
@@ -1539,7 +1629,7 @@ mod tests {
     #[test]
     fn a_download_that_changed_on_disk_or_does_not_fit_this_pc_is_not_installed() {
         let dir = temp("inst_bad");
-        let exe = dir.join("DuoScreen.exe");
+        let exe = dir.join("SampleApp.exe");
         let old = fake_pe(0x8664, b"-old");
         std::fs::write(&exe, &old).unwrap();
         let pkg = fake_download(&dir, &fake_pe(0x8664, b"-new"));
@@ -1560,14 +1650,14 @@ mod tests {
     #[test]
     fn leftovers_of_an_earlier_run_are_removed() {
         let dir = temp("stale");
-        let pkg = dir.join("DuoScreen_Update.pkg");
+        let pkg = dir.join("SampleApp_Update.pkg");
         std::fs::write(&pkg, b"MZ").unwrap();
         std::fs::write(with_suffix(&pkg, ".part"), b"MZ").unwrap();
         remove_package_files(&pkg);
         assert!(!pkg.exists() && !with_suffix(&pkg, ".part").exists());
         remove_package_files(&pkg); // nothing there: no error, no panic
         // what an interrupted swap left beside the exe goes too, once the running version is proven
-        let exe = dir.join("DuoScreen.exe");
+        let exe = dir.join("SampleApp.exe");
         std::fs::write(&exe, b"MZ").unwrap();
         for s in [".old", ".new", ".boot", ".bad"] {
             std::fs::write(with_suffix(&exe, s), b"x").unwrap();
@@ -1575,7 +1665,7 @@ mod tests {
         assert!(clean_at(&exe, None));
         let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
         left.sort();
-        assert_eq!(left, ["DuoScreen.exe"]);
+        assert_eq!(left, ["SampleApp.exe"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1585,7 +1675,7 @@ mod tests {
         let (app, keep) = (dir.join("Desktop"), dir.join("keep"));
         std::fs::create_dir_all(&app).unwrap();
         std::fs::create_dir_all(&keep).unwrap();
-        let exe = app.join("DuoScreen.exe");
+        let exe = app.join("SampleApp.exe");
         std::fs::write(&exe, b"new").unwrap();
         let listing = || {
             let mut v: Vec<String> = std::fs::read_dir(&app).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into()).collect();
@@ -1595,7 +1685,7 @@ mod tests {
         assert_eq!(guard_at(&exe, Some(&keep), "2.0.0"), Guard::Normal, "no update happened");
         std::fs::write(with_suffix(&exe, ".old"), b"old").unwrap();
         assert_eq!(guard_at(&exe, Some(&keep), "2.0.0"), Guard::Probation(1), "the restart right after installing");
-        assert_eq!(listing(), ["DuoScreen.exe"], "only the exe is left beside the exe");
+        assert_eq!(listing(), ["SampleApp.exe"], "only the exe is left beside the exe");
         assert_eq!(std::fs::read(keep.join("previous.exe")).unwrap(), b"old");
         assert_eq!(guard_at(&exe, Some(&keep), "2.0.0"), Guard::Probation(2), "it died once; started again");
         assert_eq!(guard_at(&exe, Some(&keep), "2.0.0"), Guard::RolledBack, "died again: the previous version comes back");
@@ -1606,7 +1696,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(keep.join("skip")).unwrap(), "2.0.0");
         assert!(with_suffix(&exe, ".bad").exists(), "the broken version is kept until the clean-up");
         assert!(clean_at(&exe, Some(&keep)));
-        assert_eq!(listing(), ["DuoScreen.exe"]);
+        assert_eq!(listing(), ["SampleApp.exe"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1617,7 +1707,7 @@ mod tests {
         let dir = temp("guard_held");
         let keep = dir.join("keep");
         std::fs::create_dir_all(&keep).unwrap();
-        let exe = dir.join("DuoScreen.exe");
+        let exe = dir.join("SampleApp.exe");
         std::fs::write(&exe, b"new").unwrap();
         std::fs::write(keep.join("previous.exe"), b"old").unwrap();
         {
@@ -1634,6 +1724,26 @@ mod tests {
         assert!(healthy_on_exit(Duration::from_secs(10), false));
         assert!(!healthy_on_exit(Duration::from_secs(9), false), "died young: no proof yet");
         assert!(!healthy_on_exit(Duration::from_secs(3600), true), "the exit that installs an update must keep .old");
+    }
+
+    #[test]
+    fn short_looks_are_not_counted_as_failed_starts() {
+        let dir = temp("guard_looks");
+        let keep = dir.join("keep");
+        std::fs::create_dir_all(&keep).unwrap();
+        let exe = dir.join("Lumina.exe");
+        std::fs::write(&exe, b"new").unwrap();
+        std::fs::write(keep.join("previous.exe"), b"old").unwrap();
+        let (_, boot) = probation_files(&exe, Some(&keep));
+        uncount(&boot);
+        for _ in 0..5 {
+            assert_eq!(guard_at(&exe, Some(&keep), "2.0.0"), Guard::Probation(1));
+            uncount(&boot);
+        }
+        assert_eq!(guard_at(&exe, Some(&keep), "2.0.0"), Guard::Probation(1));
+        assert_eq!(guard_at(&exe, Some(&keep), "2.0.0"), Guard::Probation(2));
+        assert_eq!(guard_at(&exe, Some(&keep), "2.0.0"), Guard::RolledBack, "two that died are two");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1660,9 +1770,15 @@ mod tests {
     }
 
     #[test]
+    fn the_new_exe_shows_what_was_open() {
+        let a = relaunch_args_showing(&args(&[r"D:\a b.jpg"]), 7, "1.0.0");
+        assert_eq!(a, args(&["--wait-pid", "7", "--updated", "1.0.0", r"D:\a b.jpg"]));
+    }
+
+    #[test]
     fn the_new_exe_gets_the_same_arguments() {
         // started by "Açılışta Başlat", updated while hidden: still hidden
-        let a = relaunch_args(&args(&["C:\\DuoScreen.exe", "--minimized"]), 4242, "1.0.0", true);
+        let a = relaunch_args(&args(&["C:\\SampleApp.exe", "--minimized"]), 4242, "1.0.0", true);
         assert_eq!(a, args(&["--minimized", "--wait-pid", "4242", "--updated", "1.0.0"]));
         // other arguments stay; what an earlier update added does not pile up
         let a = relaunch_args(&args(&["x", "--minimized", "--wait-pid", "1", "--updated", "0.9.0", "--other"]), 7, "1.0.0", true);
@@ -1671,7 +1787,7 @@ mod tests {
         let a = relaunch_args(&args(&["x", "--minimized"]), 7, "1.0.0", false);
         assert_eq!(a, args(&["--wait-pid", "7", "--updated", "1.0.0"]));
         // what the new process reads back
-        let mut full = args(&["C:\\Apps\\DuoScreen.exe"]);
+        let mut full = args(&["C:\\Apps\\SampleApp.exe"]);
         full.extend(relaunch_args(&args(&["x"]), 4242, "1.0.0", true));
         assert_eq!(arg_value(&full, "--wait-pid").and_then(|p| p.parse::<u32>().ok()), Some(4242));
         assert_eq!(updated_from(&full), Some("1.0.0".into()));
@@ -1679,5 +1795,14 @@ mod tests {
             assert_eq!(updated_from(&args(&["x", "--updated", bad])), None, "{bad}");
         }
         assert_eq!(updated_from(&args(&["x", "--updated"])), None, "no value");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_second_process_is_no_start_of_its_own() {
+        let id = format!("test.guard.{}", std::process::id());
+        assert!(alone(&id));
+        assert!(!alone(&id), "the first one still runs");
+        assert!(alone(&format!("{id}.other")));
     }
 }

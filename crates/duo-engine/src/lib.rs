@@ -41,7 +41,7 @@ pub mod sender;
 pub mod service;
 pub mod session;
 
-/// Tests that bind the shared test ports (39506-39507) take this lock, so they never run at the same time.
+/// Tests that bind the shared test ports (39646-39647) take this lock, so they never run at the same time.
 #[cfg(test)]
 pub(crate) fn port_lock() -> std::sync::MutexGuard<'static, ()> {
     static L: std::sync::Mutex<()> = std::sync::Mutex::new(());

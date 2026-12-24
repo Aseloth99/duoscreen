@@ -27,7 +27,8 @@ The picture never goes through the web view or any server: it is a native Direct
 
 ## Highlights
 
-- **Extend or mirror.** With a virtual display driver installed (see [Requirements](#requirements)) the receiver becomes a real extra monitor that Windows can arrange next to the others ("Extend"); without one, a monitor is mirrored. DuoScreen turns the virtual screen on when a session starts, sizes it to the receiver, and turns it off again when the session ends.
+- **Extend or mirror.** With a virtual display driver installed (see [Requirements](#requirements)) the receiver becomes a real extra monitor that Windows can arrange next to the others ("Extend"); without one, a monitor is mirrored. DuoScreen turns the virtual screen on when a session starts, sizes it to the receiver, and turns it off again when the session ends. The tray menu switches between the two in one click ("Mirror the Main Screen" / "Extend the Screen").
+- **Screen Size per receiver.** Each receiver can ask for a smaller extended screen than its own monitor (a 2880×1620 laptop at 1920×1080, say): text and windows look larger without touching Windows' scaling, and every receiver keeps its own choice.
 - **Low latency.** Hardware H.264, or HEVC 4:4:4 ("Sharp Text") when both graphics cards can, Reed-Solomon error correction, retransmission of lost packets, paced sending, and bitrate and frame-rate adaptation from the receiver's reports every 250 ms.
 - **Pairing and encryption.** Every install has its own Ed25519 identity. Each connection uses a fresh X25519 key exchange, a four-message signed handshake and AES-256-GCM with replay protection; the 6-digit pairing code comes from both sides' key digest, so a machine in the middle cannot produce the same code on both screens.
 - **Connect with a code.** When the two PCs cannot see each other (campus Wi-Fi with client isolation, two different networks), a 9-digit code finds the other side and the PCs connect directly (UDP hole punching). Only sealed address lists pass through a public relay (ntfy.sh); the picture never does.
@@ -42,7 +43,7 @@ The picture never goes through the web view or any server: it is a native Direct
 
 - Two PCs with **Windows 10 (1903 or later) or Windows 11**, x64, on the same network (or reachable with a code).
 - **WebView2** (part of Windows 10 and 11) and **Media Foundation**. The "N" editions of Windows need the Media Feature Pack.
-- **Sender:** an NVIDIA, AMD or Intel graphics card with a hardware video encoder. **Receiver:** a hardware decoder is used when there is one, otherwise software decoding.
+- **Sender:** an NVIDIA, AMD or Intel graphics card with a hardware video encoder (the one of the graphics card that holds the picture is used). Without one, or with "Encode in Software" on, Windows' own H.264 encoder runs on the processor (up to 1080p and 60 fps). **Receiver:** a hardware decoder is used when there is one, otherwise software decoding.
 - **For "Extend":** a virtual display driver, for example [VirtualDrivers/Virtual-Display-Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (MIT license, a separate project). DuoScreen does not ship, install or modify any driver: its "Install Driver" button only opens that project's official releases page, and you install it yourself. Without a driver DuoScreen mirrors a monitor (an HDMI dummy plug also works as an extra screen).
 - Wi-Fi works; 5 GHz or a cable on at least one side is recommended.
 

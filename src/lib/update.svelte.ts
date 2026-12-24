@@ -1,6 +1,6 @@
 /**
- * The update on offer and what is happening to it, kept in step with the backend through the "duo://update" event
- * (PulseTray's update store, over DuoScreen's backend door). One store for Settings > Updates and the title-bar
+ * The update on offer and what is happening to it, kept in step with the backend through its "update" event
+ * (app-shell's update.rs, over the backend door of backend.ts). One store for Settings > Updates and the title-bar
  * indicator; the tray menu is built by the backend itself.
  */
 import type { UpdateStatus } from "./api";
@@ -22,10 +22,11 @@ class UpdateStore {
   offer = $derived(this.status?.offer ?? null);
   phase = $derived(this.status?.phase.state ?? "idle");
 
-  /** Follows the backend; `openUpdate` runs when the tray's "Güncelle · vX" is chosen. */
-  async start(openUpdate: () => void): Promise<void> {
+  /** Follows the backend; `openUpdate` runs when the tray's "Güncelle · vX" is chosen (an app that opens it another way
+   * leaves it out). */
+  async start(openUpdate?: () => void): Promise<void> {
     await onUpdate((u) => this.apply(u));
-    await onOpenUpdate(openUpdate);
+    if (openUpdate) await onOpenUpdate(openUpdate);
     await this.refresh();
   }
 
@@ -74,7 +75,7 @@ class UpdateStore {
     this.check = next;
   }
 
-  /** "Güncelle": download (or join the running download), then install and restart as soon as no session runs.
+  /** "Güncelle": download (or join the running download), then install and restart as soon as nothing is in the way.
    *  Returns false when there was nothing to install. */
   async go(): Promise<boolean> {
     try {
@@ -87,7 +88,7 @@ class UpdateStore {
     }
   }
 
-  /** "Şimdi Kur": install the downloaded update although a session runs (the session ends). */
+  /** "Şimdi Kur": install the downloaded update although something is in the way (`Shell::moment`). */
   async installNow(): Promise<void> {
     try {
       await call<boolean>("install_update_now");

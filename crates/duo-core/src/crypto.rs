@@ -719,10 +719,6 @@ impl MediaOpener {
         }
         Ok((c, plain))
     }
-
-    pub fn highest_counter(&self) -> u64 {
-        self.window.top()
-    }
 }
 
 #[cfg(test)]

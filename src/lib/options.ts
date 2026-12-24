@@ -178,6 +178,44 @@ export function nearestChoice(choices: readonly number[], v: number): number {
   return choices.reduce((best, c) => (Math.abs(c - v) < Math.abs(best - v) ? c : best), choices[0]);
 }
 
+/** "Ekran Boyutu" choices (the extended screen's shorter side), as `SCREEN_SIZES` in duo-core/src/config.rs. */
+export const SCREEN_SIZES: readonly number[] = [0, 720, 900, 1080, 1200, 1440, 1800];
+
+/** The receiver's monitor the picture goes to (`pick_present` in duo-media/src/monitors.rs): the chosen one, else the
+ * primary, else the first. */
+export function presentMonitorOf(monitors: readonly Monitor[], wanted: string): Monitor | null {
+  return (wanted ? monitors.find((m) => m.id === wanted) : undefined) ?? monitors.find((m) => m.primary) ?? monitors[0] ?? null;
+}
+
+/** An extended screen of `size` (shorter side) in a monitor's shape, even numbers; null = the monitor's own size
+ * (`sized_screen` in duo-core/src/negotiate.rs). */
+export function sizedScreen(w: number, h: number, size: number): { w: number; h: number } | null {
+  const short = Math.min(w, h);
+  if (!size || !w || !h || size >= short) return null;
+  const s = size / short;
+  const even = (v: number) => Math.max(2, Math.round(v * s)) & ~1;
+  return { w: even(w), h: even(h) };
+}
+
+/** "Ekran Boyutu" buttons for a monitor: its own size first, then the smaller ones largest first (at most four, the
+ * ones nearest to it). Only sizes of exactly the monitor's shape are offered (2880x1620 -> 1920x1080, not
+ * 2132x1200: a virtual display driver has the common sizes). A stored choice that is not in the list (another
+ * monitor) still shows, so it can be seen. */
+export function screenSizeChoices(w: number, h: number, current: number): { size: number; w: number; h: number }[] {
+  const own = { size: 0, w, h };
+  const short = Math.min(w, h);
+  const smaller = SCREEN_SIZES.filter((s) => s > 0 && (Math.max(w, h) * s) % short === 0)
+    .map((size) => ({ size, ...(sizedScreen(w, h, size) ?? { w: 0, h: 0 }) }))
+    .filter((c) => c.w > 0)
+    .reverse()
+    .slice(0, 4);
+  if (current && !smaller.some((c) => c.size === current)) {
+    const c = sizedScreen(w, h, current);
+    if (c) smaller.push({ size: current, ...c });
+  }
+  return [own, ...smaller];
+}
+
 /** The monitor the backend will capture for "Automatic": the virtual display if there is one, else the primary. */
 export function autoCaptureMonitor(monitors: readonly Monitor[]): Monitor | null {
   return monitors.find((m) => m.virtual) ?? monitors.find((m) => m.primary) ?? monitors[0] ?? null;

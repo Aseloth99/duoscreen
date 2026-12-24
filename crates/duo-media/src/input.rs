@@ -78,8 +78,6 @@ pub enum Out {
     Pointer(PtrFrame),
 }
 
-/// POINTER_FLAG_* values (winuser.h), kept here so the frames can be checked without the API.
-pub const PF_NEW: u32 = 0x1;
 pub const PF_INRANGE: u32 = 0x2;
 pub const PF_INCONTACT: u32 = 0x4;
 pub const PF_PRIMARY: u32 = 0x2000;

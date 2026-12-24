@@ -53,8 +53,6 @@ impl Summary {
     }
 }
 
-pub const TABLE_HEAD: &str = "| ölçüm (ms) | ort | p50 | p95 | p99 | en çok |\n|---|---|---|---|---|---|";
-
 /// The last `cap` values, newest last.
 #[derive(Debug, Clone)]
 pub struct Rolling {

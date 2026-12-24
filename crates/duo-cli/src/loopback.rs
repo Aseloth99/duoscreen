@@ -44,6 +44,8 @@ pub fn run(args: &[String]) -> Result<()> {
                 }
             }
             "--sw" => c.software_decode = true,
+            // Microsoft's software H.264 encoder on the sender ("Yazılımla Kodla")
+            "--sw-enc" => c.software_encode = true,
             // a sine as the sender's sound; the receiver keeps it in memory (nothing is captured or played)
             "--audio" => c.audio = true,
             // "2:1,4:2,6:0": at 2 s step 1 of the ladder, at 4 s step 2, at 6 s the full size again (as a bad link

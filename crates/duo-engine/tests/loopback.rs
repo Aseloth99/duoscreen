@@ -25,6 +25,9 @@ fn show(name: &str, r: &LoopbackResult) {
         r.sender_end,
         r.receiver_end
     );
+    if let Some(s) = r.receiver_seconds.iter().rev().find(|l| l.stages.known).map(|l| l.stages) {
+        eprintln!("[{name}] delay: prepare {:.1} + network {:.1} + decode {:.1} + screen {:.1} ms", s.prepare_ms, s.network_ms, s.decode_ms, s.show_ms);
+    }
 }
 
 /// `assert!` that lets the scenario run once more.
@@ -69,6 +72,16 @@ fn loopback_clean_lossy_and_bursty() {
         check!(r.width == 1920, "width {}", r.width);
         check!(r.resizes == 0 && r.sizes_seen.len() == 1, "a 1080p stream keeps its size: {:?}", r.sizes_seen);
         check!(r.opened_on_frame == 1 && r.opened_without_frame == 0, "opened on its first frame: {} / {}", r.opened_on_frame, r.opened_without_frame);
+        // where the delay comes from: both sides know the four parts, and they add up to the whole delay
+        for (side, secs) in [("sender", &r.sender_seconds), ("receiver", &r.receiver_seconds)] {
+            let known: Vec<_> = secs.iter().filter(|l| l.stages.known && l.latency_ms > 0.0).collect();
+            check!(!known.is_empty(), "the {side} knows the parts of the delay");
+            for l in known {
+                let s = l.stages;
+                check!(s.prepare_ms > 0.0 && s.decode_ms > 0.0 && s.network_ms >= 0.0 && s.show_ms >= 0.0, "{side}: {s:?}");
+                check!((s.total_ms() - l.latency_ms).abs() < 0.35 * l.latency_ms + 3.0, "{side}: {s:?} of {:.1} ms", l.latency_ms);
+            }
+        }
         Ok(())
     });
 

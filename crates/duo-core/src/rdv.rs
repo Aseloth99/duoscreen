@@ -212,12 +212,6 @@ pub struct Offer {
     pub varies: bool,
 }
 
-impl Offer {
-    pub fn has_reflexive(&self) -> bool {
-        self.ctrl.iter().any(|c| c.kind == CandKind::Reflexive)
-    }
-}
-
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }

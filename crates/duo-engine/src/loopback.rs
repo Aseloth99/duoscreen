@@ -46,6 +46,8 @@ pub struct LoopbackConfig {
     pub width: u32,
     pub height: u32,
     pub software_decode: bool,
+    /// "Yazılımla Kodla": the sender encodes on the CPU (Microsoft's H.264 encoder).
+    pub software_encode: bool,
     /// Receiver ports: control = base+1, media = base+2. The sender's media socket uses `sender_media_port`.
     pub base_port: u16,
     pub sender_media_port: u16,
@@ -101,8 +103,9 @@ impl Default for LoopbackConfig {
             width: 1920,
             height: 1080,
             software_decode: false,
-            base_port: 39503,
-            sender_media_port: 39509,
+            software_encode: false,
+            base_port: 39643,
+            sender_media_port: 39649,
             snapshot: None,
             pause: None,
             stall: None,
@@ -205,9 +208,9 @@ fn end_text(e: &Option<End>) -> String {
 pub fn run(cfg: &LoopbackConfig) -> Result<LoopbackResult> {
     duo_media::init()?;
     let g = Gfx::best()?;
-    let encoders = duo_media::caps::encoders(&g);
+    let encoders = duo_media::caps::session_encoders(&duo_media::caps::encoders(&g), cfg.software_encode);
     if encoders.is_empty() {
-        bail!("bu bilgisayarda donanım kodlayıcı yok (NVIDIA / AMD / Intel)");
+        bail!("bu bilgisayarda video kodlayıcı yok (NVIDIA / AMD / Intel ya da Windows'un yazılım kodlayıcısı)");
     }
     let decoders = duo_media::caps::decoders(Some(&g), cfg.software_decode);
     let gpu = duo_media::caps::gpu_label(Some(&g));
@@ -228,6 +231,7 @@ pub fn run(cfg: &LoopbackConfig) -> Result<LoopbackResult> {
         fec: cfg.fec,
         codec: cfg.codec,
         software_decode: cfg.software_decode,
+        software_encode: cfg.software_encode,
         base_port: cfg.base_port,
         high_priority: true,
         allow_input: !cfg.input_script.is_empty(),
@@ -304,6 +308,7 @@ pub fn run(cfg: &LoopbackConfig) -> Result<LoopbackResult> {
             (cfg.feedback_loss > 0.0).then(|| LossModel::new(cfg.feedback_loss, 0.0, 1.0, 0x8765_4321))
         },
         encoders,
+        software_only: cfg.software_encode,
         gpu,
         force_level: (!cfg.size_steps.is_empty()).then(|| force.clone()),
         extend: None,

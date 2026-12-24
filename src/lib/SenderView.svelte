@@ -62,7 +62,7 @@
           {/if}
         {/snippet}
       </StatusCard>
-      <LinkCard link={app.link} live={s.phase === "streaming"} />
+      <LinkCard link={app.link} session={s} live={s.phase === "streaming"} />
     </div>
     <div class="col">
       <PeerList />

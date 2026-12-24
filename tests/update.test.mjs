@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lib, read } from "./load.mjs";
+import { lib, read, shared } from "./load.mjs";
 
 const u = await lib("updates");
+const format = await lib("format");
 const { dict, isKey } = await lib("i18n");
 const mock = await lib("mock");
 
@@ -60,7 +61,7 @@ test("HTML notes are turned into text, never kept as markup", () => {
 // ---------------------------------------------------------------- errors
 
 test("every error code the backend reports has its own sentence in both languages", () => {
-  const rust = read("src-tauri/src/updater.rs");
+  const rust = shared("app-kit/src/updater.rs");
   const body = rust.slice(rust.indexOf("pub fn ui(&self)"), rust.indexOf("impl std::fmt::Display for UpdErr"));
   const codes = [...body.matchAll(/=> (?:"(\w+)"\.into\(\)|format!\("(\w+):)/g)].map((m) => m[1] ?? m[2]);
   assert.ok(codes.length >= 10, `found ${codes}`);
@@ -88,12 +89,11 @@ test("a failure says what went wrong and that the installed version keeps workin
 // ---------------------------------------------------------------- progress
 
 test("sizes, speed and the progress line", () => {
-  assert.equal(u.bytes(800), "800 B");
-  assert.equal(u.bytes(512 * 1024), "512 KB");
-  assert.equal(u.bytes(10_916_352), "10.4 MB");
-  assert.equal(u.bytes(-1), "—");
-  assert.equal(u.rate(2.1 * 1024 * 1024), "2.1 MB/s");
-  assert.equal(u.rate(0), "");
+  assert.equal(format.size(800, "tr"), "800 B");
+  assert.equal(format.size(512 * 1024, "tr"), "512 KB");
+  assert.equal(format.size(10_916_352, "tr"), "10.4 MB");
+  assert.equal(format.size(-1, "tr"), "—");
+  assert.equal(format.rate(2.1 * 1024 * 1024, "en"), "2.1 MB/s");
   assert.equal(u.percent(4_412_000, 10_916_352), 40);
   assert.equal(u.percent(5, 0), null, "size not known");
   assert.equal(u.percent(11, 10), 100);
@@ -116,9 +116,9 @@ test("the indicator: nothing without an offer, 'Update · vX', and 'Update Waiti
   assert.equal(dict.tr.menuUpdate, "Güncelle · v{v}");
 });
 
-test("the tray row says exactly what the indicator says (Rust builds it: tray.rs)", () => {
-  const m = read("src-tauri/src/tray.rs").match(/tf!\("([^"]+)", "([^"]+)", version\)/);
-  assert.ok(m, "update_label in tray.rs");
+test("the tray row says exactly what the indicator says (Rust builds it: app-shell's tray.rs)", () => {
+  const m = shared("app-shell/src/tray.rs").match(/tf!\("([^"]+)", "([^"]+)", v\)/);
+  assert.ok(m, "first_rows in tray.rs");
   assert.equal(m[1].replace("{}", "{v}"), dict.tr.menuUpdate);
   assert.equal(m[2].replace("{}", "{v}"), dict.en.menuUpdate);
 });

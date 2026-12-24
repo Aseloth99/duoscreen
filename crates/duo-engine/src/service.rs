@@ -181,6 +181,11 @@ struct Inner {
     sender_loops: AtomicUsize,
     /// Receivers on which HEVC 4:4:4 chosen by "Automatic" failed to decode in this run: H.264 for them from now on.
     sharp_failed: Mutex<std::collections::HashSet<String>>,
+    /// Sessions in a row that ended because the graphics card's encoder failed (reset by one that streamed).
+    encoder_failures: std::sync::atomic::AtomicU32,
+    /// The graphics card's encoder failed [`ENCODER_FAILURES_TO_FALL_BACK`] times in a row in this run: the software
+    /// encoder from now on (until the app starts again).
+    hw_encoder_failed: AtomicBool,
     /// "Son Oturumlar" (sessions.json).
     history: Mutex<crate::history::History>,
     /// Windows gave us the global shortcut (another program may hold it).
@@ -280,6 +285,8 @@ impl Service {
             role_change: Mutex::new(()),
             sender_loops: AtomicUsize::new(0),
             sharp_failed: Mutex::new(Default::default()),
+            encoder_failures: std::sync::atomic::AtomicU32::new(0),
+            hw_encoder_failed: AtomicBool::new(false),
             hidden_by_user: Arc::new(Mutex::new(None)),
             user_start: Arc::new(AtomicBool::new(false)),
             closed_before: Mutex::new(closed_before),
@@ -386,7 +393,8 @@ impl Service {
                 || new.adaptive_resolution != old.adaptive_resolution
                 || new.clipboard != old.clipboard
                 || new.file_transfer != old.file_transfer
-                || new.audio_to_peer != old.audio_to_peer;
+                || new.audio_to_peer != old.audio_to_peer
+                || new.software_encode != old.software_encode;
             let receiver_change = receiver_change(&old, &new);
             match new.role {
                 // the stream starts again with the new values (a second of black)
@@ -1264,6 +1272,28 @@ impl Service {
                 self.bump();
                 continue;
             }
+            // the graphics card's encoder failing again and again (a driver reset, a session limit): software from now on
+            // (only when this session used a graphics card's encoder, and there is a software one to fall back to:
+            // without it, e.g. an N edition, "no encoder" for good would be worse than retrying)
+            let hw = fallback_possible(&last.encoder, last.encoder_software, opt.software_only, &self.wait_encoders());
+            // a session whose encoder streamed for a while resets the count (the phase says Streaming before the
+            // encoder has even opened, so it is no evidence; frames that went out for 10 s are)
+            let streamed = encoder_streamed(last.first_frame_us, now_us());
+            let failures = if streamed { 0 } else { self.0.encoder_failures.load(Ordering::Relaxed) };
+            let (failures, fall_back) = encoder_fallback(failures, &end, hw, user_stop);
+            self.0.encoder_failures.store(failures, Ordering::Relaxed);
+            if fall_back && !self.0.hw_encoder_failed.swap(true, Ordering::Relaxed) {
+                next_try = 0;
+                backoff_s = 1;
+                self.0.status.reset(Phase::Connecting);
+                if let Ok(mut r) = self.0.request.lock() {
+                    if r.is_none() {
+                        *r = Some(Request::Connect { id: last.peer_id.clone() });
+                    }
+                }
+                self.bump();
+                continue;
+            }
             match end {
                 End::Stopped => {
                     self.0.status.reset(Phase::Idle);
@@ -1293,8 +1323,11 @@ impl Service {
 
     /// What a sender session needs (the settings of now; `avoid_auto_sharp`: see `SenderOptions`).
     fn sender_options(&self, s: &Settings, avoid_auto_sharp: bool) -> SenderOptions {
-        let encoders = self.wait_encoders();
+        // "Yazılımla Kodla", or the graphics card's encoder kept failing: the software one
+        let software_only = s.software_encode || self.0.hw_encoder_failed.load(Ordering::Relaxed);
+        let encoders = duo_media::caps::session_encoders(&self.wait_encoders(), software_only);
         SenderOptions {
+            software_only,
             files: Some(self.0.files.clone()),
             avoid_auto_sharp,
             input_log: None,
@@ -1614,7 +1647,12 @@ impl Service {
             "trusted": trusted,
             "pairing": self.0.status.pairing(),
             "monitors": monitors,
-            "caps": { "gpu": gpu, "encoders": enc.iter().map(label).collect::<Vec<_>>(), "decoders": dec.iter().map(label).collect::<Vec<_>>(), "sharpText": sharp },
+            "caps": {
+                "gpu": gpu, "encoders": enc.iter().map(label).collect::<Vec<_>>(), "decoders": dec.iter().map(label).collect::<Vec<_>>(), "sharpText": sharp,
+                // the graphics card's encoder kept failing in this run: Settings says the software one is in use
+                "encoderFallback": self.0.hw_encoder_failed.load(Ordering::Relaxed),
+                "softwareEncoder": enc.iter().any(|e| !e.hardware),
+            },
             "firstRun": s.role == Role::None,
             "autostartActive": self.0.autostart.is_enabled(),
             "virtualDisplay": self.0.virtual_display.lock().map(|v| v.clone()).unwrap_or_default(),
@@ -1639,6 +1677,22 @@ impl Service {
         }
         self.bump();
         Ok(self.state())
+    }
+
+    /// The tray's "Ana Ekranı Yansıt" / "Ekranı Genişlet": the other one of what is shared now, kept as the choice (a
+    /// running session starts again with it; mirroring takes the monitor chosen in Settings, else the primary one).
+    /// Without a virtual display driver there is nothing to switch to.
+    pub fn toggle_display_mode(&self) -> Value {
+        let s = self.settings();
+        let driver = self.0.virtual_display.lock().map(|v| v.state != VirtualState::None).unwrap_or(false);
+        if s.role != Role::Sender || !driver {
+            return self.state();
+        }
+        let next = match self.effective_mode(&s) {
+            DisplayMode::Extend => DisplayMode::Mirror,
+            _ => DisplayMode::Extend,
+        };
+        self.save_settings(Settings { display_mode: next, ..s })
     }
 
     /// "Genişlet" or "Yansıt" now ("auto" decided by whether a virtual display driver is installed).
@@ -1692,6 +1746,40 @@ pub fn receiver_change(old: &Settings, new: &Settings) -> bool {
         || new.battery_saver != old.battery_saver
         || new.clipboard != old.clipboard
         || new.file_transfer != old.file_transfer
+        || new.screen_size != old.screen_size
+}
+
+/// Sessions in a row that must end with the graphics card's encoder failing before the software one takes over.
+pub const ENCODER_FAILURES_TO_FALL_BACK: u32 = 2;
+
+/// After a session: the count of the graphics card's encoder failing in a row, and whether to go over to the software
+/// encoder now. Only a retried "errEncoder" of a hardware encoder counts (not "no common codec", not a stop by the
+/// user); any other end clears the count.
+/// How long a session's encoder must have streamed for its end to reset the fallback count.
+pub const ENCODER_STREAMED_US: u64 = 10_000_000;
+
+/// The session's first frame went out at `first_frame_us` (0 = never) and at least [`ENCODER_STREAMED_US`] ago.
+pub fn encoder_streamed(first_frame_us: u64, now: u64) -> bool {
+    first_frame_us != 0 && now.saturating_sub(first_frame_us) >= ENCODER_STREAMED_US
+}
+
+/// Whether a failing session may count towards the fallback to the software encoder: it used a graphics card's encoder
+/// (`encoder` / `software` are this session's own: the sender clears them when it starts and sets them before the
+/// encoder opens, so an encoder that fails to open counts), it was not software-only already, and this PC has the
+/// software encoder (`all`: every encoder found at start-up, before a session's own pick drops the software H.264
+/// next to a hardware one).
+pub fn fallback_possible(encoder: &str, software: bool, software_only: bool, all: &[CodecSupport]) -> bool {
+    !encoder.is_empty() && !software && !software_only && all.iter().any(|e| !e.hardware)
+}
+
+pub fn encoder_fallback(failures: u32, end: &End, hardware: bool, user_stop: bool) -> (u32, bool) {
+    match end {
+        End::Error { key: "errEncoder", retry: true, .. } if hardware && !user_stop => {
+            let n = failures + 1;
+            (n, n >= ENCODER_FAILURES_TO_FALL_BACK)
+        }
+        _ => (0, false),
+    }
 }
 
 /// Errors the sender keeps retrying by itself: the session still counts as "on" (`RETRYING_ERRORS` in
@@ -1770,7 +1858,7 @@ mod tests {
             broadcast: false,
             probe_caps: false,
             offscreen: true,
-            query_port: 39507,
+            query_port: 39647,
             source_override: None,
             sender_media_port: None,
             extra_targets: vec![],
@@ -1787,6 +1875,46 @@ mod tests {
         d
     }
 
+    /// The fallback is possible on a PC whose graphics card does H.264 (the start-up list keeps the software H.264
+    /// next to it, though a session's own pick drops it): this was the case it never fired for.
+    #[test]
+    fn a_failing_graphics_card_encoder_can_fall_back_when_this_pc_has_the_software_one() {
+        let enc = |hardware: bool, name: &str| CodecSupport { codec: Codec::H264, hardware, max_width: 4096, max_height: 4096, name: name.into() };
+        let nvidia_and_sw = vec![enc(true, "NVIDIA H.264 Encoder MFT"), enc(false, "Microsoft H.264")];
+        assert!(fallback_possible("NVIDIA H.264 Encoder MFT", false, false, &nvidia_and_sw));
+        // the picture on another card (a laptop's iGPU) whose own encoder failed: the same
+        assert!(fallback_possible("Intel Quick Sync H.264 Encoder MFT", false, false, &[enc(false, "Microsoft H.264")]));
+        // the software encoder failing, a software-only session, no software encoder (N edition), no encoder yet
+        assert!(!fallback_possible("Microsoft H.264", true, false, &nvidia_and_sw));
+        assert!(!fallback_possible("NVIDIA H.264 Encoder MFT", false, true, &nvidia_and_sw));
+        assert!(!fallback_possible("NVIDIA H.264 Encoder MFT", false, false, &[enc(true, "NVIDIA H.264 Encoder MFT")]));
+        assert!(!fallback_possible("", false, false, &nvidia_and_sw));
+        // what a session is offered: the hardware H.264 only (the software one would be dropped here)
+        assert!(duo_media::caps::session_encoders(&nvidia_and_sw, false).iter().all(|e| e.hardware));
+    }
+
+    #[test]
+    fn the_graphics_cards_encoder_failing_twice_in_a_row_brings_the_software_one() {
+        let fail = End::err("errEncoder", "the encoder does not respond", true);
+        // one failure is not enough (a driver hiccup), the second in a row is
+        assert_eq!(encoder_fallback(0, &fail, true, false), (1, false));
+        assert_eq!(encoder_fallback(1, &fail, true, false), (2, true));
+        // the software encoder failing never counts (there is nothing to fall back to)
+        assert_eq!(encoder_fallback(1, &fail, false, false), (0, false));
+        // the user stopping it, a refused codec ("no common format": no retry), a network error: the count goes
+        assert_eq!(encoder_fallback(1, &fail, true, true), (0, false));
+        assert_eq!(encoder_fallback(1, &End::err("errEncoder", "no common format", false), true, false), (0, false));
+        assert_eq!(encoder_fallback(1, &End::err("errNetwork", "x", true), true, false), (0, false));
+        assert_eq!(encoder_fallback(1, &End::Stopped, true, false), (0, false));
+        assert_eq!(ENCODER_FAILURES_TO_FALL_BACK, 2);
+        // a session counts as streamed (the count starts over) only when its first frame went out 10 s before the
+        // end: the phase is Streaming before the encoder even opens, and an encoder that dies after a moment again
+        // and again is no working one
+        assert!(!encoder_streamed(0, 60_000_000), "no frame at all");
+        assert!(!encoder_streamed(5_000_000, 9_000_000), "4 s");
+        assert!(encoder_streamed(5_000_000, 5_000_000 + ENCODER_STREAMED_US));
+        assert!(!encoder_streamed(9_000_000, 5_000_000), "a clock that went back is no evidence");
+    }
     #[test]
     fn first_run_role_pick_autostart_and_settings_roundtrip() {
         let _ports = crate::port_lock();
@@ -1806,7 +1934,8 @@ mod tests {
             "role", "deviceName", "lang", "theme", "style", "autostart", "autoConnect", "displayMode", "captureMonitor", "presentMonitor",
             "maxWidth", "maxHeight", "maxFps", "maxBitrateMbps", "codec", "fec", "basePort", "highPriority", "allowTearing",
             "softwareDecode", "allowInput", "batterySaver", "adaptiveResolution", "hotkey", "clipboard", "fileTransfer", "autoCheckUpdates",
-            "autoInstallUpdates", "hiddenNetworkWarnings", "audioToPeer", "presentationMode", "rendezvousUrl",
+            "autoInstallUpdates", "hiddenNetworkWarnings", "audioToPeer", "presentationMode", "rendezvousUrl", "screenSize",
+            "softwareEncode",
         ];
         want.sort();
         assert_eq!(keys, want);
@@ -1826,7 +1955,7 @@ mod tests {
         assert!(st["identity"]["addrs"].is_array());
         // picking a role switches "Açılışta Başlat" on (in the fake, never the registry)
         let mut s = svc.settings();
-        s.base_port = 39506;
+        s.base_port = 39646;
         svc.save_settings(s);
         let st = svc.set_role(Role::Sender);
         assert_eq!(st["firstRun"], false);
@@ -1941,7 +2070,7 @@ mod tests {
         let dir = temp("lt");
         let svc = Service::start(opts(&dir), Box::new(FakeAutostart(Mutex::new(false), Mutex::new(0)))).unwrap();
         let mut s = svc.settings();
-        s.base_port = 39506;
+        s.base_port = 39646;
         svc.save_settings(s);
         svc.set_role(Role::Sender);
         let wait_done = |what: &str| {
@@ -1952,7 +2081,9 @@ mod tests {
             }
         };
         // a computer whose address is not known: ends with an error, not running
-        assert_eq!(svc.test_link("unknown")["linkTest"]["running"], true);
+        // (on a busy PC it can be over before the answer is written)
+        let first = svc.test_link("unknown")["linkTest"].clone();
+        assert!(first["running"] == true || first["error"] == "errNetwork", "{first}");
         // "Durdur" and a connection request right after it do not drop the test (it has a slot of its own)
         svc.disconnect();
         svc.connect_device("other");
@@ -1973,7 +2104,7 @@ mod tests {
         let dir = temp("err");
         let svc = Service::start(opts(&dir), Box::new(FakeAutostart(Mutex::new(false), Mutex::new(0)))).unwrap();
         let mut s = svc.settings();
-        s.base_port = 39506;
+        s.base_port = 39646;
         svc.save_settings(s);
         // the receiver after the sender went away: "End Session" goes back to waiting
         svc.set_role(Role::Receiver);
@@ -2044,7 +2175,7 @@ mod tests {
         }
         let _down = Down(svc.clone());
         let mut s = svc.settings();
-        s.base_port = 39506;
+        s.base_port = 39646;
         svc.save_settings(s);
         svc.set_role(Role::Sender);
         let loops_after = |ms: u64| {

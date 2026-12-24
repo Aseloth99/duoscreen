@@ -5,6 +5,7 @@ use std::sync::{Condvar, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use duo_core::link::{LinkGrade, LinkQuality, LinkSample, LinkWarning};
+use duo_core::stages::Stages;
 use duo_core::stats::Rolling;
 use serde::Serialize;
 
@@ -37,6 +38,9 @@ pub struct SessionStatus {
     pub width: u32,
     pub height: u32,
     pub encoder: String,
+    /// Sender: the picture is encoded on the CPU (Microsoft's software H.264 encoder: "Yazılımla Kodla", no hardware
+    /// encoder, or the graphics card's kept failing in this run).
+    pub encoder_software: bool,
     pub decoder: String,
     pub error: String,
     pub error_detail: String,
@@ -72,6 +76,10 @@ pub struct SessionStatus {
     pub audio: bool,
     /// "Kablolu bağlantı": both computers wired at a gigabit or more; the slower side's speed (Mbit/s), 0 = no.
     pub cable_mbps: u32,
+    /// When (clock::now_us) this session's first encoded frame went out, 0 = none yet. Not for the UI: the
+    /// graphics card → software fallback counts only sessions whose encoder never got to stream for long.
+    #[serde(skip)]
+    pub first_frame_us: u64,
     /// How the two computers reach each other: "lan" (on the network), "codeLocal" / "codeDirect" ("Kodla Bağlan":
     /// a LAN address, or directly through the NATs); "" before a connection.
     pub path: String,
@@ -175,6 +183,10 @@ pub struct LinkStats {
     pub recovered: u64,
     pub retransmits: u64,
     pub keyframes: u64,
+    /// Where the picture's delay comes from (the last second with a moving picture).
+    pub stages: Stages,
+    /// Pictures that came late enough to be seen as a hitch in the last minute.
+    pub late_minute: u64,
     pub history: LinkHistory,
 }
 
@@ -208,6 +220,8 @@ pub struct LinkSecond {
     pub retransmits: u64,
     pub keyframes: u64,
     pub starved: bool,
+    pub stages: Stages,
+    pub late: u64,
 }
 
 struct LinkState {
@@ -219,6 +233,7 @@ struct LinkState {
     loss: Rolling,
     rate: Rolling,
     lat: Rolling,
+    late: Rolling,
 }
 
 /// Shared status of the running engine. Every change bumps `version` (the app sends an event when it moved).
@@ -268,6 +283,7 @@ impl Default for Status {
                 loss: Rolling::new(60),
                 rate: Rolling::new(60),
                 lat: Rolling::new(60),
+                late: Rolling::new(60),
             }),
             pairing: Mutex::new(PairingPrompt::default()),
             answer: (Mutex::new(None), Condvar::new()),
@@ -427,7 +443,7 @@ impl Status {
             l.stats = LinkStats::default();
             l.quality = LinkQuality::default();
             l.totals = Default::default();
-            for r in [&mut l.rtt, &mut l.loss, &mut l.rate, &mut l.lat] {
+            for r in [&mut l.rtt, &mut l.loss, &mut l.rate, &mut l.lat, &mut l.late] {
                 r.clear();
             }
         }
@@ -446,6 +462,9 @@ impl Status {
             l.loss.push(s.loss_pct);
             l.rate.push(s.bitrate_mbps);
             l.lat.push(s.latency_ms);
+            l.late.push(s.late as f64);
+            // a still picture sends no frames: the parts measured last stay (the bar must not blink)
+            let stages = if s.stages.known { s.stages.rounded() } else { l.stats.stages };
             let r2 = |v: f64| (v * 100.0).round() / 100.0;
             l.stats = LinkStats {
                 grade,
@@ -463,6 +482,8 @@ impl Status {
                 recovered: s.recovered,
                 retransmits: s.retransmits,
                 keyframes: s.keyframes,
+                stages,
+                late_minute: l.late.to_vec().iter().sum::<f64>() as u64,
                 history: LinkHistory { rtt_ms: l.rtt.to_vec(), loss_pct: l.loss.to_vec(), bitrate_mbps: l.rate.to_vec(), latency_ms: l.lat.to_vec() },
             };
         }
@@ -649,6 +670,22 @@ mod tests {
         for k in ["active", "code", "peerName", "peerId", "incoming", "localConfirmed", "expiresAt", "result"] {
             assert!(p.get(k).is_some(), "{k}");
         }
+    }
+
+    #[test]
+    fn the_parts_of_the_delay_stay_while_nothing_moves() {
+        let s = Status::default();
+        let stages = Stages::new(6.0, 10.52, 4.0, 7.5);
+        s.push_second(0, &LinkSecond { stages, late: 2, ..Default::default() });
+        s.push_second(1_000_000, &LinkSecond { late: 1, ..Default::default() });
+        let l = s.link();
+        assert_eq!((l.stages.network_ms, l.late_minute), (4.5, 3));
+        assert!(l.stages.known, "a still second keeps the last measurement");
+        let v = serde_json::to_value(&l).unwrap();
+        assert_eq!(v["stages"]["prepareMs"], 6.0);
+        assert_eq!(v["lateMinute"], 3);
+        s.reset(Phase::Idle);
+        assert!(!s.link().stages.known && s.link().late_minute == 0);
     }
 
     #[test]

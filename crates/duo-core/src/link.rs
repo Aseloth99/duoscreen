@@ -54,9 +54,6 @@ impl RttEstimator {
     pub fn min(&self) -> Option<Micros> {
         self.samples.iter().map(|s| s.1).min()
     }
-    pub fn has_samples(&self) -> bool {
-        self.has
-    }
     /// p95 of the window.
     pub fn p95(&self) -> Option<Micros> {
         if self.samples.is_empty() {

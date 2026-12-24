@@ -23,6 +23,7 @@ use duo_core::link::{analyze_probe, initial_bitrate, ClockOffset, ProbeAnalysis,
 use duo_core::negotiate::{choose_codec_with, resolution_ladder, stream_size};
 use duo_core::pacing::pace_rate_bps;
 use duo_core::proto::{Codec, CodecSupport, CursorPos, CursorShape, Ctrl, Media, PeerCaps, RemoteStats, Report, StreamConfig, MAX_MEDIA_PACKET};
+use duo_core::stages::Stages;
 use duo_core::rate::{Decision, Feedback, RateConfig, RateController};
 use duo_media::capture::{CaptureError, DupCapture, PointerPos, PointerShape};
 use duo_media::clock::{now_us, PreciseSleeper};
@@ -37,7 +38,7 @@ use crate::channel::{handshake_initiator, handshake_link_initiator, send, Secure
 use crate::codelink::Link;
 use crate::net::{self, LossModel};
 use crate::session::{bye, bye_key, establish_trust, wait_for, Ctx, End};
-use crate::status::{LinkSecond, Phase};
+use crate::status::{LinkSecond, Phase, Status};
 use crate::transport::{MediaIo, Recv, Retransmitter, SendStats, VideoSender};
 
 /// What to share.
@@ -61,6 +62,9 @@ pub struct SenderOptions {
     /// Test injection: loss on the feedback path (packets from the receiver).
     pub rx_loss: Option<LossModel>,
     pub encoders: Vec<CodecSupport>,
+    /// Only the software encoder ("Yazılımla Kodla", or the graphics card's kept failing in this run): also on the
+    /// card that holds the picture when it is not the one `encoders` was listed on.
+    pub software_only: bool,
     pub gpu: String,
     /// HEVC 4:4:4 failed on this receiver earlier in this run: "Automatic" stays on H.264.
     pub avoid_auto_sharp: bool,
@@ -134,9 +138,6 @@ pub fn source_label(spec: &SourceSpec) -> (String, bool) {
         }
     }
 }
-
-/// Frames per second while "Pilde Tasarruf" holds the picture back.
-pub const POWER_SAVING_FPS: u32 = duo_core::power::SAVING_FPS;
 
 /// Why the picture is held back: "local" (this PC on its battery), "remote" (the receiver), "" (it is not).
 pub fn power_saving(local: bool, remote: bool) -> &'static str {
@@ -237,6 +238,9 @@ struct Shared {
     stream_size: AtomicU64,
     /// The encoder could not open the size the rate controller asked for (it kept the one before).
     resize_failed: AtomicBool,
+    /// New image -> encoded frame, summed over `enc_n` frames (taken once a second).
+    enc_us: AtomicU64,
+    enc_n: AtomicU64,
 }
 
 impl Shared {
@@ -330,6 +334,10 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
         s.phase = Phase::Connecting;
         s.error.clear();
         s.error_detail.clear();
+        // this session's own: the fallback reads them when it ends, even if it ended before streaming
+        s.first_frame_us = 0;
+        s.encoder.clear();
+        s.encoder_software = false;
     });
     let mut sec = dial(ctx, target, want_pair, true)?;
     let internet = sec.path == crate::codelink::PathKind::Direct.key();
@@ -373,6 +381,9 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
             std::net::IpAddr::V4(ip) if !internet => net::cable_mbps_toward(ip),
             _ => 0,
         },
+        // "Ekran Boyutu" is the receiver's to ask for
+        want_width: 0,
+        want_height: 0,
     };
     send(&sec.writer, &Ctrl::Caps(caps.clone())).map_err(End::net)?;
     let peer_caps = wait_for(&mut sec, ctx, Duration::from_secs(10), |m| if let Ctrl::Caps(c) = m { Some(c.clone()) } else { None }, |_| {})?;
@@ -390,16 +401,21 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
         bye(&sec, "rejected");
         crate::channel::close_gracefully(&mut sec);
         let why = if opt.encoders.is_empty() {
-            t("bu bilgisayarda donanım kodlayıcı yok", "this computer has no hardware video encoder")
+            t("bu bilgisayarda video kodlayıcı yok (ekran kartında da, Windows'ta da)", "this computer has no video encoder (neither on the graphics card nor in Windows)")
         } else {
             t("iki bilgisayarın ortak video biçimi yok", "the two computers have no video format in common")
         };
         return Err(End::err("errEncoder", why, false));
     };
     // "Genişlet": the virtual display on the desktop now, in the mode nearest to the receiver's screen
+    // "Ekran Boyutu": the receiver may ask for a smaller extended screen than its monitor (everything looks larger)
+    let screen = duo_core::negotiate::target_screen(
+        peer_caps.display.as_ref().map(|d| (d.width, d.height, d.hz)),
+        (peer_caps.want_width, peer_caps.want_height),
+    );
     let spec = match &opt.source {
         SourceSpec::Extend { monitor } => {
-            let want = peer_caps.display.as_ref().map(|d| duo_media::vdisplay::Mode::new(d.width, d.height, d.hz));
+            let want = screen.map(|(w, h, hz)| duo_media::vdisplay::Mode::new(w, h, hz));
             let id = match &opt.extend {
                 Some(x) => x.prepare(want).map_err(|e| End::err("errExtend", e, true))?,
                 None => monitor.clone(),
@@ -415,21 +431,44 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
     };
     let (g, src) = open_source(&spec).map_err(|e| End::err(if matches!(spec, SourceSpec::Extend { .. }) { "errExtend" } else { "errCapture" }, format!("{e:#}"), true))?;
     let (sw, sh) = src.size();
+    // the encoders were listed on the strongest graphics card; the picture may sit on another one (a laptop's built-in
+    // GPU, a virtual display drawn by another card): the codec then comes from that card's own encoders (when none of
+    // them suits the receiver the first choice stays, and the fallback after repeated failures still applies)
+    let own: Vec<CodecSupport>;
+    let (encoders, choice) = match duo_media::caps::encoders_on(&g) {
+        Some(all) => {
+            own = duo_media::caps::session_encoders(&all, opt.software_only);
+            match choose_codec_with(opt.settings.codec, &own, &peer_caps.codecs, opt.avoid_auto_sharp) {
+                Some(c) => (&own[..], c),
+                None => (&opt.encoders[..], choice),
+            }
+        }
+        None => (&opt.encoders[..], choice),
+    };
     let dec = peer_caps.codecs.iter().filter(|c| c.codec == choice.codec).max_by_key(|c| c.hardware).cloned();
     let dec_max = dec.as_ref().map(|d| (d.max_width, d.max_height)).unwrap_or((0, 0));
     // no point in sending more pixels than the receiver's monitor shows
+    // (the asked "Ekran Boyutu" sized the virtual display above; the stream is only capped by the real monitor, so a
+    // virtual display the user left at another size, or a mirrored monitor, is not made blurrier for it)
     let disp = peer_caps.display.as_ref().map(|d| (d.width, d.height)).unwrap_or((0, 0));
     let min_nz = |a: u32, b: u32| if a == 0 { b } else if b == 0 { a } else { a.min(b) };
-    let user_cap = (min_nz(opt.settings.max_width, disp.0), min_nz(opt.settings.max_height, disp.1));
+    // the encoder of the chosen codec (one per codec, see `duo_media::caps::session_encoders`); the software one
+    // works up to 1080p (the GPU scales a larger picture down before it is read back)
+    let enc = encoders.iter().find(|e| e.codec == choice.codec).cloned();
+    let software = enc.as_ref().is_some_and(|e| !e.hardware);
+    // (a long and a short side: a portrait screen gets 1080x1920, not 608x1080)
+    let enc_max = enc.as_ref().filter(|e| !e.hardware).map(|e| if sh > sw { (e.max_height, e.max_width) } else { (e.max_width, e.max_height) }).unwrap_or((0, 0));
+    let user_cap = (min_nz(min_nz(opt.settings.max_width, disp.0), enc_max.0), min_nz(min_nz(opt.settings.max_height, disp.1), enc_max.1));
     let (w, h) = stream_size((sw, sh), user_cap, dec_max);
     // on a cable the ceiling goes up with the picture's size (and a 60 fps stream to 120 on a fast screen)
     let disp_hz = peer_caps.display.as_ref().map(|d| d.hz).unwrap_or(60);
     let (cap_mbps, cap_fps) =
         duo_core::cable::session_limits(cable.is_some(), opt.settings.max_bitrate_mbps, opt.settings.max_fps, w as u64 * h as u64, disp_hz);
     let fps = cap_fps.clamp(15, if internet { INTERNET_MAX_FPS } else { 240 });
+    let fps = if software { fps.min(duo_media::encode::SOFTWARE_MAX_FPS) } else { fps };
     let max_bps = cap_mbps.saturating_mul(1_000_000);
     let min_bps = (MIN_MBPS * 1_000_000).min(max_bps);
-    let enc_name = opt.encoders.iter().find(|e| e.codec == choice.codec).map(|e| e.name.clone()).unwrap_or_default();
+    let enc_name = enc.as_ref().map(|e| e.name.clone()).unwrap_or_default();
     let input_rect = input_rect(opt, &spec, (sw, sh));
     // touch and pen ride on control: only when it is allowed and both sides can
     let (touch_on, pen_on) = duo_core::proto::pointer_input(input_rect.is_some(), &caps, &peer_caps);
@@ -517,8 +556,10 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
         capture_reopened: AtomicBool::new(false),
         stream_size: AtomicU64::new(((w as u64) << 32) | h as u64),
         resize_failed: AtomicBool::new(false),
+        enc_us: AtomicU64::new(0),
+        enc_n: AtomicU64::new(0),
     });
-    let enc_cfg = EncoderConfig { codec: choice.codec, width: w, height: h, fps, bitrate: start_bps };
+    let enc_cfg = EncoderConfig { codec: choice.codec, width: w, height: h, fps, bitrate: start_bps, software };
     let (out_tx, out_rx) = mpsc::channel::<StageOut>();
     let (shape_tx, shape_rx) = mpsc::channel::<PointerShape>();
 
@@ -534,11 +575,11 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
     };
     let mut capture = Some(spawn_capture(Some((g, src))).map_err(|e| End::err("errUnknown", e.to_string(), true))?);
     let sender = {
-        let sh2 = shared.clone();
+        let (sh2, st2) = (shared.clone(), ctx.status.clone());
         let codec = choice.codec;
         std::thread::Builder::new()
             .name("duo-send".into())
-            .spawn(move || catch(move || send_thread(sh2, vs, out_rx, codec, pace)))
+            .spawn(move || catch(move || send_thread(sh2, st2, vs, out_rx, codec, pace)))
             .map_err(|e| End::err("errUnknown", e.to_string(), true))?
     };
     let feedback = {
@@ -577,6 +618,7 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
         s.width = w;
         s.height = h;
         s.encoder = enc_name.clone();
+        s.encoder_software = software;
         s.decoder = dec.as_ref().map(|d| d.name.clone()).unwrap_or_default();
         s.peer_addr = sec.peer_addr.ip().to_string();
         (s.source_name, s.source_virtual) = source_label(&spec);
@@ -757,7 +799,15 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
                 (s.reduced_width, s.reduced_height) = reduced;
             });
             let d = shared.decision();
-            let lat = if acc.latency_us > 0 { acc.latency_us as f64 / 1000.0 } else { remote.latency_ms as f64 };
+            // the receiver's average over the last second (the parts below add up to it); with a still picture the
+            // reports' number, which is the last single picture's and jumps about
+            let lat = if remote.latency_ms > 0.0 { remote.latency_ms as f64 } else { acc.latency_us as f64 / 1000.0 };
+            // this side's half of the delay, for the receiver's card and overlay; its half came with its statistics
+            let (en, eu) = (shared.enc_n.swap(0, Ordering::Relaxed), shared.enc_us.swap(0, Ordering::Relaxed));
+            let encode_ms = if en > 0 { eu as f64 / en as f64 / 1000.0 } else { 0.0 };
+            let _ = send(&sec.writer, &Ctrl::Stats(RemoteStats { encode_ms: encode_ms as f32, ..Default::default() }));
+            let stages = Stages::new(encode_ms, remote.arrive_ms as f64, remote.unpack_ms as f64, remote.show_ms as f64);
+            let late = std::mem::take(&mut remote.late) as u64;
             // files give way to the picture: the round trip and the video's loss steer their rate
             if let Some(x) = &xfer {
                 let loss = if acc.expected > 0 { 100.0 * (1.0 - acc.received as f64 / acc.expected as f64).max(0.0) } else { 0.0 };
@@ -784,6 +834,8 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
                     retransmits: ss.retransmits,
                     keyframes: ss.keyframes,
                     starved: d.starved,
+                    stages,
+                    late,
                 },
             );
             prev_bytes = bytes;
@@ -1176,8 +1228,16 @@ fn capture_thread(
     Ok(())
 }
 
+/// Tests only: the next this many openings of a graphics card's encoder in a session fail, so the fallback to the
+/// software encoder can be tested with the real service (the start-up probe is not affected).
+#[doc(hidden)]
+pub static TEST_FAIL_HARDWARE_OPENS: AtomicU32 = AtomicU32::new(0);
+
 /// A new encoder for `size` (the captured picture is `src`).
 fn open_stage(g: &Arc<Gfx>, src: (u32, u32), cfg: &EncoderConfig, size: (u32, u32)) -> anyhow::Result<EncodeStage> {
+    if !cfg.software && TEST_FAIL_HARDWARE_OPENS.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok() {
+        anyhow::bail!("test: the graphics card's encoder does not open");
+    }
     EncodeStage::new(g.clone(), src.0, src.1, &EncoderConfig { width: size.0, height: size.1, ..*cfg })
 }
 
@@ -1188,11 +1248,12 @@ fn hand_over(stage: &mut EncodeStage, size: (u32, u32), out_tx: &mpsc::Sender<St
     Ok(())
 }
 
-fn send_thread(sh: Arc<Shared>, mut vs: VideoSender, rx_rx: Receiver<StageOut>, codec: Codec, pace: f32) -> ThreadResult {
+fn send_thread(sh: Arc<Shared>, st: Arc<Status>, mut vs: VideoSender, rx_rx: Receiver<StageOut>, codec: Codec, pace: f32) -> ThreadResult {
     let _mm = MmcssGuard::join("Games");
     // the frames of the newest encoder, and their size (the shards carry it; the receiver follows a change)
     let mut cur: Option<Receiver<EncodedFrame>> = None;
     let (mut w, mut h) = (0u32, 0u32);
+    let mut first_out = false;
     while !sh.stop.load(Ordering::Relaxed) {
         sh.hb_send.store(now_us(), Ordering::Relaxed);
         while let Ok((r, rw, rh)) = rx_rx.try_recv() {
@@ -1214,9 +1275,17 @@ fn send_thread(sh: Arc<Shared>, mut vs: VideoSender, rx_rx: Receiver<StageOut>, 
                 let d = sh.decision();
                 vs.set_rate(pace_rate_bps(d.bitrate, d.fps, pace, 8_000_000, 2_000_000_000));
                 let t_cap = (f.sample_time / 10).max(0) as u64;
+                sh.enc_us.fetch_add(now_us().saturating_sub(t_cap), Ordering::Relaxed);
+                sh.enc_n.fetch_add(1, Ordering::Relaxed);
                 // a keyframe is what everything after it needs (and what a lossy link asked for): more parity
                 let fec = if f.key && d.fec_ratio > 0.0 { (d.fec_ratio * 1.5).clamp(0.25, 0.6) } else { d.fec_ratio };
                 vs.send_frame(&f.data, f.key, t_cap, codec, w, h, fec).map_err(|e| ("errNetwork", format!("{e:#}")))?;
+                if !first_out {
+                    // the encoder works: the fallback to software counts this session only if it streamed long
+                    first_out = true;
+                    let at = now_us();
+                    st.update_session(|s| s.first_frame_us = at);
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => cur = None,

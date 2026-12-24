@@ -858,9 +858,9 @@ mod tests {
     #[test]
     fn media_socket_binds_inside_the_allowed_range() {
         let _ports = crate::port_lock();
-        let s = media_socket("127.0.0.1:39507".parse().unwrap()).unwrap();
-        assert_eq!(s.local_addr().unwrap().port(), 39507);
+        let s = media_socket("127.0.0.1:39647".parse().unwrap()).unwrap();
+        assert_eq!(s.local_addr().unwrap().port(), 39647);
         // a second bind to the same port fails (exclusive use)
-        assert!(media_socket("127.0.0.1:39507".parse().unwrap()).is_err());
+        assert!(media_socket("127.0.0.1:39647".parse().unwrap()).is_err());
     }
 }

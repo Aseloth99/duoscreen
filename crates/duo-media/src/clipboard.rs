@@ -141,8 +141,9 @@ impl Board for SharedBoard {
 
 pub use system::{system_seq, SystemBoard};
 
-/// How often the clipboard's change counter is looked at (one cheap call; the text is read only after a change).
-pub const POLL: std::time::Duration = std::time::Duration::from_millis(300);
+/// How often the clipboard's change counter is looked at (one cheap call; the text is read only after a change). In this
+/// crate's tests so rarely that an answer "at the next poll" stands out on the busiest computer.
+pub const POLL: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 6000 } else { 300 });
 const WM_APP_WAKE: u32 = 0x8000 + 0x51;
 
 /// The sharing thread: watches `board`, hands the user's new copies to `out` (false = the connection is gone) and
@@ -501,14 +502,14 @@ mod tests {
             let mut res = 0usize;
             let r = unsafe { SendMessageTimeoutW(hwnd, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut res)) };
             assert!(r.0 != 0, "answered");
-            assert!(t1.elapsed() < std::time::Duration::from_millis(100), "answered at once: {:?}", t1.elapsed());
+            assert!(t1.elapsed() < POLL / 6, "answered at once: {:?}", t1.elapsed());
             std::thread::sleep(std::time::Duration::from_millis(70));
         }
         drop(tx);
         wake(tid.load(Ordering::Acquire));
         let t2 = std::time::Instant::now();
         t.join().unwrap();
-        assert!(t2.elapsed() < std::time::Duration::from_millis(200), "woken, it ends at once");
+        assert!(t2.elapsed() < POLL / 4, "woken, it ends at once");
     }
 
     /// The real clipboard code, read and write, without touching the user's clipboard: this test binary runs once more

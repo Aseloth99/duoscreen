@@ -10,7 +10,7 @@
   import type { Settings } from "./api";
   import { store, SECTIONS, type Section } from "./store.svelte";
   import { THEME_MODES, LANG_PREFS, STYLE_MODES, langChoiceLabel } from "./prefs";
-  import { BITRATE_CHOICES, CODEC_CHOICES, FEC_CHOICES, FPS_CHOICES, PRESETS, RESOLUTIONS, ROLE_CHOICES, nearestChoice, presetOf, resolutionIndex } from "./options";
+  import { BITRATE_CHOICES, CODEC_CHOICES, FEC_CHOICES, FPS_CHOICES, PRESETS, RESOLUTIONS, ROLE_CHOICES, nearestChoice, presetOf, presentMonitorOf, resolutionIndex, screenSizeChoices } from "./options";
   import { fingerprint, parsePort } from "./format";
   import { tr, trf } from "./tr";
   import { call } from "./backend";
@@ -36,6 +36,11 @@
       store.lastError = String(e);
     }
   }
+  // "Ekran Boyutu" (receiver): the choices fit the monitor the picture goes to
+  const screenMon = $derived(presentMonitorOf(app.monitors, st.presentMonitor));
+  const screenChoices = $derived(screenMon ? screenSizeChoices(screenMon.width, screenMon.height, st.screenSize) : []);
+  const screenPick = $derived(screenChoices.find((c) => c.size === st.screenSize) ?? null);
+
   const sender = $derived(st.role === "sender");
   const receiver = $derived(st.role === "receiver");
 
@@ -374,6 +379,24 @@
           <div class="lbl"><b>{tr("presentMonitor")}</b></div>
           <MonitorPicker kind="present" />
         </div>
+        {#if screenMon}
+          <div class="row col">
+            <div class="lbl">
+              <b>{tr("screenSize")}</b>
+              <small>{tr("screenSizeHint")}</small>
+              {#if screenPick && screenPick.size > 0}
+                <small class="tone-ok">{trf("screenSizeLarger", { a: `${screenPick.w}×${screenPick.h}`, b: Math.round((Math.min(screenMon.width, screenMon.height) / screenPick.size - 1) * 100) })}</small>
+              {/if}
+            </div>
+            <div class="seg">
+              {#each screenChoices as c (c.size)}
+                <button class:on={st.screenSize === c.size} onclick={() => set({ screenSize: c.size })}
+                  >{c.size === 0 ? `${tr("screenSizeOwn")} · ${c.w}×${c.h}` : `${c.w}×${c.h}`}</button
+                >
+              {/each}
+            </div>
+          </div>
+        {/if}
         {#if !app.caps.sharpText}<p class="hint tone-warn">{tr("sharpUnsupported")}</p>{/if}
       {/if}
     {:else if store.section === "network"}
@@ -461,6 +484,23 @@
             ><i></i></button
           >
         </div>
+        <div class="row">
+          <div class="lbl">
+            <b>{tr("softwareEncode")}</b>
+            <small>{tr("softwareEncodeHint")}</small>
+            {#if !app.caps.softwareEncoder}<small class="tone-warn">{tr("softwareEncodeMissing")}</small>{/if}
+            {#if app.caps.encoderFallback && !st.softwareEncode}<small class="tone-warn">{tr("encoderFallback")}</small>{/if}
+          </div>
+          <button
+            class="switch"
+            class:on={st.softwareEncode}
+            role="switch"
+            aria-checked={st.softwareEncode}
+            aria-label={tr("softwareEncode")}
+            disabled={!app.caps.softwareEncoder && !st.softwareEncode}
+            onclick={() => set({ softwareEncode: !st.softwareEncode })}><i></i></button
+          >
+        </div>
       {/if}
       {#if receiver}
         <div class="row">
@@ -517,7 +557,7 @@
     {/if}
   </section>
   {#if store.section === "update" && update.offer}
-    <UpdateCard />
+    <UpdateCard leave={() => (store.view = "main")} />
   {/if}
 </div>
 
@@ -559,6 +599,11 @@
   /* in a column the 200 px basis would become a 200 px tall label */
   .row.col .lbl {
     flex: none;
+  }
+  /* "Ekran Boyutu": the choices under their text, from the left, as wide as they are */
+  .row.col > .seg {
+    align-self: flex-start;
+    justify-content: flex-start;
   }
   .lbl {
     display: flex;

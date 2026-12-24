@@ -137,13 +137,13 @@ mod tests {
     #[test]
     fn packets_arrive() {
         // to this PC only, on a test port: nothing goes out on the network
-        let rx = UdpSocket::bind("127.0.0.1:39508").unwrap();
+        let rx = UdpSocket::bind("127.0.0.1:39648").unwrap();
         rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let n = send(&["00:1A:2B:3C:4D:5E".into(), "junk".into()], &["127.0.0.1:39508".parse().unwrap()]).unwrap();
+        let n = send(&["00:1A:2B:3C:4D:5E".into(), "junk".into()], &["127.0.0.1:39648".parse().unwrap()]).unwrap();
         assert_eq!(n, 3);
         let mut buf = [0u8; 200];
         let (len, _) = rx.recv_from(&mut buf).unwrap();
         assert_eq!(&buf[..len], &magic_packet(&[0x00, 0x1A, 0x2B, 0x3C, 0x4D, 0x5E])[..]);
-        assert!(send(&["junk".into()], &["127.0.0.1:39508".parse().unwrap()]).is_err(), "no address, nothing sent");
+        assert!(send(&["junk".into()], &["127.0.0.1:39648".parse().unwrap()]).is_err(), "no address, nothing sent");
     }
 }

@@ -420,6 +420,12 @@ pub struct PeerCaps {
     /// goes through (`duo_core::cable`); 0 = Wi-Fi, slower, or not known. Absent from older versions (= 0).
     #[serde(default)]
     pub cable_mbps: u32,
+    /// Receiver: "Ekran Boyutu": the extended screen its user wants (smaller than `display`, same shape; the
+    /// picture is scaled up to the monitor); 0 x 0 = the monitor's own size. Absent from 1.2.0 and older (= 0).
+    #[serde(default)]
+    pub want_width: u32,
+    #[serde(default)]
+    pub want_height: u32,
 }
 
 /// Sound goes over in a session when the sender's user wants it and the receiver can play it.
@@ -621,6 +627,20 @@ pub struct RemoteStats {
     pub power_mbps: u32,
     #[serde(default)]
     pub power_reason: u8,
+    /// Where the delay comes from (see `stages::Stages`), 0 = not measured (an older version). From the receiver:
+    /// capture -> the whole frame is here, -> decoded, -> on the screen.
+    #[serde(default)]
+    pub arrive_ms: f32,
+    #[serde(default)]
+    pub unpack_ms: f32,
+    #[serde(default)]
+    pub show_ms: f32,
+    /// Pictures of this second that came late enough to be seen as a hitch.
+    #[serde(default)]
+    pub late: u32,
+    /// From the sender (its only number here; receivers before 1.3 skip the message): capture -> encoded.
+    #[serde(default)]
+    pub encode_ms: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
@@ -988,6 +1008,78 @@ mod tests {
         // a laptop with a touch screen and no pen
         let touch_only = PeerCaps { touch: true, ..Default::default() };
         assert_eq!(pointer_input(true, &new, &touch_only), (true, false));
+    }
+
+    /// 1.3 against 1.2.0, both ways: "Ekran Boyutu" (`wantWidth` / `wantHeight`) is the only new message field; the
+    /// software encoder and the tray's mode switch change nothing on the wire.
+    #[test]
+    fn version_1_3_and_1_2_0_understand_each_other() {
+        // the caps a 1.2.0 receiver sends (every field it has, none of 1.3's): the sender reads 0 x 0 = its own size
+        let old = br#"{"type":"caps","appVersion":"1.2.0","os":"Windows","gpu":"Intel","codecs":[{"codec":"h264","hardware":true,"maxWidth":4096,"maxHeight":2304,"name":"x"}],"display":{"id":"d","name":"Dahili","width":2880,"height":1620,"hz":120,"primary":true},"macs":[],"clipboard":false,"linkTest":true,"link":"wifi5","streamResize":true,"touch":true,"pen":false,"files":true,"audio":true,"cableMbps":0}"#;
+        let Ctrl::Caps(c) = Ctrl::from_bytes(old).unwrap() else { panic!() };
+        assert_eq!((c.want_width, c.want_height), (0, 0));
+        let disp = c.display.as_ref().map(|d| (d.width, d.height, d.hz));
+        assert_eq!(crate::negotiate::target_screen(disp, (c.want_width, c.want_height)), Some((2880, 1620, 120)), "an older receiver gets its own size");
+        // a 1.3 receiver asking for 1080p: a 1.3 sender makes that screen
+        let new = PeerCaps { want_width: 1920, want_height: 1080, ..c.clone() };
+        let b = Ctrl::Caps(new.clone()).to_bytes();
+        let txt = String::from_utf8(b.clone()).unwrap();
+        assert!(txt.contains("\"wantWidth\":1920") && txt.contains("\"wantHeight\":1080"), "{txt}");
+        assert_eq!(Ctrl::from_bytes(&b).unwrap(), Ctrl::Caps(new.clone()));
+        assert_eq!(crate::negotiate::target_screen(disp, (new.want_width, new.want_height)), Some((1920, 1080, 120)));
+        // a 1.2.0 sender reading 1.3's caps: serde skips what it does not know (no deny_unknown_fields), so the
+        // session goes on at the monitor's own size. Its PeerCaps, as it was:
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        #[allow(dead_code)]
+        struct Caps120 {
+            app_version: String,
+            os: String,
+            gpu: String,
+            codecs: Vec<CodecSupport>,
+            display: Option<DisplayInfo>,
+            #[serde(default)]
+            macs: Vec<String>,
+            #[serde(default)]
+            clipboard: bool,
+            #[serde(default)]
+            link_test: bool,
+            #[serde(default)]
+            link: String,
+            #[serde(default)]
+            stream_resize: bool,
+            #[serde(default)]
+            touch: bool,
+            #[serde(default)]
+            pen: bool,
+            #[serde(default)]
+            files: bool,
+            #[serde(default)]
+            audio: bool,
+            #[serde(default)]
+            cable_mbps: u32,
+        }
+        #[derive(Deserialize)]
+        #[serde(tag = "type", rename_all = "camelCase")]
+        #[allow(dead_code)]
+        enum Ctrl120 {
+            Caps(Caps120),
+        }
+        let Ctrl120::Caps(o) = serde_json::from_slice::<Ctrl120>(&b).expect("1.2.0 reads 1.3's caps");
+        assert_eq!(o.display.unwrap().width, 2880);
+        assert!(o.stream_resize && o.touch && o.files && o.audio);
+        // a 1.3 sender's caps (encoders: the software one is a codec entry 1.2.0 already knew: hardware false)
+        let sender = PeerCaps {
+            codecs: vec![CodecSupport { codec: Codec::H264, hardware: false, max_width: 1920, max_height: 1080, name: "Microsoft H.264 (yazılım, işlemcide)".into() }],
+            ..Default::default()
+        };
+        let Ctrl120::Caps(o) = serde_json::from_slice::<Ctrl120>(&Ctrl::Caps(sender).to_bytes()).unwrap();
+        assert!(!o.codecs[0].hardware && o.codecs[0].codec == Codec::H264);
+        // the video packets are unchanged: a shard of today parses with 1.2.0's layout (34-byte header)
+        let mut w = Writer::new();
+        shard().write(&mut w);
+        assert_eq!(w.len(), SHARD_HDR);
+        assert_eq!(SHARD_HDR, 34);
     }
 
     #[test]

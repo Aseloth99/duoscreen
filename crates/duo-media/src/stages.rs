@@ -160,3 +160,88 @@ impl DecodeStage {
         Ok(n)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::synth::SynthSource;
+
+    /// A still synthetic picture through an encoder (`software` or the graphics card's of `g`) and the software H.264
+    /// decoder: (the encoder's name, mean difference per colour channel 0..255, ms per frame from submit to output).
+    fn roundtrip(g: Arc<Gfx>, software: bool) -> Result<(String, f64, f64)> {
+        let (w, h) = (1280u32, 720u32);
+        let mut src = SynthSource::new(&g, w, h, false)?;
+        src.produce()?;
+        let cfg = EncoderConfig { codec: Codec::H264, width: w, height: h, fps: 60, bitrate: 12_000_000, software };
+        let mut stage = EncodeStage::new(g.clone(), w, h, &cfg)?;
+        assert_eq!(stage.enc.software, software);
+        let rx = stage.enc.take_output().ok_or_else(|| anyhow!("no output"))?;
+        let mut dec = DecodeStage::new(g.clone(), Codec::H264, w, h, 60, true)?;
+        let (mut shown, mut out, mut spent) = (0usize, 0u32, 0u64);
+        let t0 = crate::clock::now_us();
+        for i in 0..40u64 {
+            stage.submit(&src.tex, t0 + i * 16_667, i == 0)?;
+            // the frame of this picture (the encoder may hold one back: whatever is out by now)
+            let sent = crate::clock::now_us();
+            if let Ok(f) = rx.recv_timeout(std::time::Duration::from_millis(500)) {
+                // the first frame also waits for the encoder to start
+                if i > 0 {
+                    spent += crate::clock::now_us() - sent;
+                }
+                out += 1;
+                shown += dec.decode(&f.data, f.sample_time, |_| SlotMeta::default())?;
+            }
+            while let Ok(f) = rx.try_recv() {
+                out += 1;
+                shown += dec.decode(&f.data, f.sample_time, |_| SlotMeta::default())?;
+            }
+        }
+        anyhow::ensure!(out >= 30 && shown >= 20, "{out} frames out, {shown} pictures decoded");
+        let slot = dec.slots.latest_slot().ok_or_else(|| anyhow!("nothing decoded"))?;
+        let (_, _, a) = g.read_bgra(&src.tex)?;
+        let (_, _, b) = g.read_bgra(&dec.slots.tex[slot])?;
+        let diff: u64 = a.chunks(4).zip(b.chunks(4)).map(|(p, q)| (0..3).map(|c| (p[c] as i32 - q[c] as i32).unsigned_abs() as u64).sum::<u64>()).sum();
+        let mean = diff as f64 / (w as f64 * h as f64 * 3.0);
+        Ok((stage.enc.name.clone(), mean, spent as f64 / out.saturating_sub(1).max(1) as f64 / 1000.0))
+    }
+
+    #[test]
+    fn the_software_encoder_makes_a_picture_any_decoder_shows() {
+        crate::init().unwrap();
+        let Ok(g) = Gfx::best() else { return };
+        if g.warp {
+            return;
+        }
+        let (name, diff, ms) = roundtrip(Arc::new(g), true).unwrap();
+        eprintln!("software: {name}: mean difference {diff:.2}, {ms:.1} ms per frame (1280x720)");
+        assert!(name.contains("Microsoft"), "{name}");
+        // ~8 with every encoder (4:2:0 chroma on coloured text); a wrong plane or a garbled picture is far above 20
+        assert!(diff < 14.0, "the decoded picture differs too much: {diff:.2}");
+    }
+
+    /// Every graphics card of this PC with a hardware H.264 encoder encodes on its own card (NVIDIA, AMD and Intel
+    /// alike; on this PC an NVIDIA card and an AMD iGPU without a monitor): the encoder that opens is the card's own
+    /// and its picture decodes.
+    #[test]
+    fn each_graphics_card_encodes_with_its_own_encoder() {
+        crate::init().unwrap();
+        let adapters = crate::gfx::list_adapters().unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        for a in adapters.iter().filter(|a| !a.software) {
+            // the same card can be listed twice (one per output group): once is enough
+            if !seen.insert(a.luid) {
+                continue;
+            }
+            let Ok(g) = Gfx::new(a.index) else { continue };
+            let names = crate::encode::hw_encoder_names_on(&g, Codec::H264);
+            if names.is_empty() {
+                eprintln!("{}: no hardware H.264 encoder of its own", a.name);
+                continue;
+            }
+            let (name, diff, ms) = roundtrip(Arc::new(g), false).unwrap_or_else(|e| panic!("{}: {e:#}", a.name));
+            eprintln!("{} ({}): {name}: mean difference {diff:.2}, {ms:.1} ms per frame", a.name, crate::gfx::vendor_name(a.vendor));
+            assert!(names.contains(&name), "{}: opened {name}, its own are {names:?}", a.name);
+            assert!(diff < 14.0, "{}: the decoded picture differs too much: {diff:.2}", a.name);
+        }
+    }
+}

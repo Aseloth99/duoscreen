@@ -32,7 +32,7 @@ fn run() -> Result<()> {
         Some("display") => display(&args[1..]),
         Some("input") => input_cmd(&args[1..]),
         _ => {
-            println!("kullanım: duoscreen-cli list | caps [--sw] | display plan|attach|detach|add-mode [WxH@Hz] | input selftest | loopback [--seconds N] [--loss P] [--burst N] [--feedback-loss P] [--jitter MS] [--fec auto|off|low|medium|high] [--mbps N] [--fps N] [--size WxH] [--codec auto|h264|hevc444] [--sw] [--audio] [--size-steps 2:1,4:2,6:0] [--present-png dosya.png] [--json]");
+            println!("kullanım: duoscreen-cli list | caps [--sw] | display plan|attach|detach|add-mode [WxH@Hz] | input selftest | loopback [--seconds N] [--loss P] [--burst N] [--feedback-loss P] [--jitter MS] [--fec auto|off|low|medium|high] [--mbps N] [--fps N] [--size WxH] [--codec auto|h264|hevc444] [--sw] [--sw-enc] [--audio] [--size-steps 2:1,4:2,6:0] [--present-png dosya.png] [--json]");
             Ok(())
         }
     }

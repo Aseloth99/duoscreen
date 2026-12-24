@@ -187,18 +187,18 @@ mod tests {
     fn a_sender_finds_a_receiver_on_loopback() {
         let _ports = crate::port_lock();
         let r = DiscoveryService::responder(
-            "127.0.0.1:39506".parse().unwrap(),
+            "127.0.0.1:39646".parse().unwrap(),
             SelfInfo { id: "aaaa".into(), name: "Alıcı PC".into(), control_port: 39501, busy: false },
         )
         .unwrap();
         let b = DiscoveryService::browser(
-            "127.0.0.1:39507".parse().unwrap(),
-            39506,
+            "127.0.0.1:39647".parse().unwrap(),
+            39646,
             SelfInfo { id: "bbbb".into(), name: "Gönderici".into(), control_port: 0, busy: false },
             false,
         )
         .unwrap();
-        b.set_targets(vec!["127.0.0.1:39506".parse().unwrap()]);
+        b.set_targets(vec!["127.0.0.1:39646".parse().unwrap()]);
         b.refresh();
         let t0 = now_us();
         while b.peers().is_empty() && now_us() - t0 < 3_000_000 {

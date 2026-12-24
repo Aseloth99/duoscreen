@@ -2,15 +2,20 @@
   /**
    * The update on offer (Settings > Updates, opened by the title-bar indicator and the tray's "Güncelle · vX"):
    * versions, download size, the release notes per version, then "Daha Sonra" / "Güncelle". "Güncelle" downloads with
-   * a progress bar and a Cancel button, then installs and restarts DuoScreen, but never in the middle of a sharing
-   * session: the update then waits ("Güncelleme Bekliyor") until the session ends, or until "Şimdi Kur" is pressed.
+   * a progress bar and a Cancel button, then installs and restarts the app, but never while it is in the middle of
+   * something (a transfer, a session, unsaved edits: `Shell::moment`): the update then waits ("Güncelleme Bekliyor")
+   * until that is over, or until "Şimdi Kur".
    * A failure stays here with "Tekrar Dene"; the old version keeps running. Like PulseTray's update screen.
    */
   import Icon from "./Icon.svelte";
   import { update } from "./update.svelte";
   import { store } from "./store.svelte";
   import { tr, trf } from "./tr";
-  import { bytes, errorText, percent, progressText, splitNotes } from "./updates";
+  import { errorText, percent, progressText, splitNotes } from "./updates";
+  import { size } from "./format";
+
+  /** Back to the main view ("Daha Sonra"). */
+  let { leave }: { leave: () => void } = $props();
 
   const u = $derived(update.status!);
   const offer = $derived(update.offer!);
@@ -38,12 +43,12 @@
    * works), and the window goes back to the main view, like PulseTray's update screen. */
   function later() {
     void update.later();
-    store.view = "main";
+    leave();
   }
 
   const downloading = $derived(st === "downloading" || (pressed && st === "idle"));
   const installing = $derived(st === "installing");
-  /** Downloaded, but a sharing session holds the install back. */
+  /** Downloaded, but something holds the install back. */
   const heldBySession = $derived(st === "ready" && u.waitingFor === "session");
   const pct = $derived(st === "downloading" ? percent(u.done, u.total) : null);
   const progress = $derived(st === "downloading" ? progressText(u.done, u.total, update.speed, store.lang) : "");
@@ -54,7 +59,7 @@
     <span class="ico"><Icon name="download" size={20} /></span>
     <div class="ver">
       <b>{trf("updateFrom", { from: u.current, to: offer.version })}</b>
-      {#if offer.size}<small>{trf("updateSize", { size: bytes(offer.size) })}</small>{/if}
+      {#if offer.size}<small>{trf("updateSize", { size: size(offer.size, store.lang) })}</small>{/if}
     </div>
     {#if offer.mandatory}<span class="badge warn">{tr("updateMandatory")}</span>{/if}
   </div>
@@ -81,7 +86,7 @@
         <span>{tr("updateDownloading")}</span>
         <span class="num">{progress}</span>
       </div>
-      <div class="bar" class:indet={pct === null} role="progressbar" aria-label={tr("updateDownloading")} aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct ?? undefined}>
+      <div class={["bar", { indet: pct === null }]} role="progressbar" aria-label={tr("updateDownloading")} aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct ?? undefined}>
         <i style:width={pct === null ? undefined : `${pct}%`}></i>
       </div>
       {#if u.waitingFor === "session"}<p class="hint">{tr("updateWaitSessionSoon")}</p>{/if}

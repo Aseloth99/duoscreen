@@ -1,9 +1,8 @@
-//! "Açılışta Başlat": one value under HKCU\Software\Microsoft\Windows\CurrentVersion\Run, written by hand (quoted
-//! exe path + `--minimized`), like PulseTray. A copy started with `DUOSCREEN_NO_REGISTRY` set never writes it
-//! (live checks of a build on a developer PC).
-use duo_core::lang::t;
-use duo_core::tf;
-use duo_engine::service::Autostart;
+//! "Açılışta Başlat": a value with the app's name under HKCU\Software\Microsoft\Windows\CurrentVersion\Run (the same
+//! as 1.x: quoted exe path, `--minimized` when "Simge Durumunda Başlat" is on). A copy started with
+//! `<APP>_NO_REGISTRY` set never writes it (live checks of a build on a developer PC).
+use crate::lang::t;
+use crate::tf;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
@@ -12,20 +11,10 @@ use windows::Win32::System::Registry::{
 };
 
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const RELEASE_ID: &str = "com.duoscreen.app";
 
-/// "DuoScreen" for the released app; a build with another identifier gets its own value.
-pub fn value_name(identifier: &str) -> String {
-    if identifier == RELEASE_ID {
-        "DuoScreen".into()
-    } else {
-        format!("DuoScreen ({identifier})")
-    }
-}
-
-/// `"C:\path with spaces\DuoScreen.exe" --minimized`
-pub fn run_value(exe: &std::path::Path) -> String {
-    format!("\"{}\" --minimized", exe.display())
+/// `"C:\path with spaces\App.exe" --minimized` (without the flag when the window should open at sign-in)
+pub fn run_value(exe: &std::path::Path, minimized: bool) -> String {
+    if minimized { format!("\"{}\" --minimized", exe.display()) } else { format!("\"{}\"", exe.display()) }
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -88,27 +77,42 @@ fn delete(name: &str) -> Result<(), String> {
     }
 }
 
-pub struct RegistryAutostart {
-    pub identifier: String,
+/// This copy may write to the registry (a test copy may not).
+pub fn writes_allowed() -> bool {
+    crate::app().env("NO_REGISTRY").is_none()
 }
 
-impl Autostart for RegistryAutostart {
-    fn is_enabled(&self) -> bool {
-        read(&value_name(&self.identifier)).is_some()
-    }
+pub fn is_enabled() -> bool {
+    current().is_some()
+}
 
-    fn set_enabled(&self, on: bool) -> Result<bool, String> {
-        if std::env::var_os("DUOSCREEN_NO_REGISTRY").is_some() {
-            return Ok(self.is_enabled());
-        }
-        let name = value_name(&self.identifier);
-        if on {
-            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-            write(&name, &run_value(&exe))?;
-        } else {
-            delete(&name)?;
-        }
-        Ok(self.is_enabled())
+/// The value as it is now (None: off).
+pub fn current() -> Option<String> {
+    read(crate::app().name)
+}
+
+/// Returns what is true afterwards.
+pub fn set_enabled(on: bool, minimized: bool) -> Result<bool, String> {
+    if !writes_allowed() {
+        return Ok(is_enabled());
+    }
+    if on {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        write(crate::app().name, &run_value(&exe, minimized))?;
+    } else {
+        delete(crate::app().name)?;
+    }
+    Ok(is_enabled())
+}
+
+/// At start: a value that points at another exe (the exe was moved, or the unattended installer put a copy in
+/// Programs) is pointed at this one, keeping its `--minimized` (1.x did the same). Nothing happens while it is off.
+pub fn repair() {
+    let Some(value) = current() else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    let wanted = run_value(&exe, value.contains("--minimized"));
+    if value.trim() != wanted && writes_allowed() {
+        let _ = write(crate::app().name, &wanted);
     }
 }
 
@@ -118,10 +122,10 @@ mod tests {
 
     // only the pure parts: tests never touch the registry
     #[test]
-    fn names_and_value() {
-        assert_eq!(value_name("com.duoscreen.app"), "DuoScreen");
-        assert_eq!(value_name("com.duoscreen.test"), "DuoScreen (com.duoscreen.test)");
-        let v = run_value(std::path::Path::new(r"C:\Program Files\DuoScreen\DuoScreen.exe"));
-        assert_eq!(v, r#""C:\Program Files\DuoScreen\DuoScreen.exe" --minimized"#);
+    fn the_value_quotes_the_exe() {
+        let v = run_value(std::path::Path::new(r"C:\Program Files\SampleApp\SampleApp.exe"), true);
+        assert_eq!(v, r#""C:\Program Files\SampleApp\SampleApp.exe" --minimized"#);
+        let v = run_value(std::path::Path::new(r"C:\Apps\SampleApp.exe"), false);
+        assert_eq!(v, r#""C:\Apps\SampleApp.exe""#);
     }
 }

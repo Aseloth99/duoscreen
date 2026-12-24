@@ -1,10 +1,11 @@
 //! Where an update stands: which version is on offer, what is happening to it (nothing / downloading / downloaded /
 //! installing / failed), whether anybody wants it installed right now, and what an install waits for.
 //!
-//! The same machine as PulseTray's, with one DuoScreen rule on top: an install never interrupts a screen-sharing
-//! session. While this PC shares its screen or shows the other one's (also while it connects or pairs), a downloaded
-//! update waits and is shown as pending; it goes in as soon as the session ends, or at once if the user explicitly
-//! presses "Install Now" (which ends the session). The automatic mode also waits until the window is hidden.
+//! Each app says what its moments are:
+//! * `session`: something an install would cut off (a transfer, a job, an open form). A downloaded update waits until
+//!   it is over, or goes in at once with "Install Now".
+//! * `window`: the main window is on screen, or the user is active. Only the automatic mode waits for a quiet moment;
+//!   an update the user asked for does not.
 //!
 //! The periodic check, the background download of the automatic mode, Settings > Updates and the tray menu all look
 //! at (and press buttons on) this one machine, so there is exactly one download at a time. No windows, no network and
@@ -33,9 +34,9 @@ pub enum Phase {
 /// What the app is doing right now, as far as an install is concerned.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Moment {
-    /// Sharing, showing, connecting or pairing: an install would end it.
+    /// Something is going on that an install would cut off.
     pub session: bool,
-    /// The settings window is on screen (the automatic mode does not pull it away under the user's hands).
+    /// The main window is on screen, or the user is active (the automatic mode waits).
     pub window: bool,
 }
 
@@ -81,9 +82,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Waiting {
     Nothing,
-    /// A sharing session is running: the install comes when it ends (or with "Install Now").
+    /// Something is going on: the install comes when it is over (or with "Install Now").
     Session,
-    /// The automatic mode waits until the window is hidden.
+    /// The automatic mode waits for a quiet moment.
     Window,
 }
 
@@ -98,7 +99,7 @@ impl Waiting {
 }
 
 /// Everything the UI shows about updates (Settings > Updates, the title-bar indicator); the JSON of the
-/// "duo://update" event and of `get_update` (`UpdateStatus` in src/lib/api.ts).
+/// "..://update" event and of `get_update` (`UpdateStatus` in src/lib/api.ts).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateStatus {
@@ -476,7 +477,7 @@ mod tests {
 
     /// A downloaded exe whose file really exists (so that "dropped" can be seen).
     fn pkg(version: &str, name: &str) -> Downloaded {
-        let path: PathBuf = std::env::temp_dir().join(format!("duo_state_{}_{name}.pkg", std::process::id()));
+        let path: PathBuf = std::env::temp_dir().join(format!("kit_state_{}_{name}.pkg", std::process::id()));
         std::fs::write(&path, b"MZ").unwrap();
         Downloaded { version: version.into(), path, sha256: "b".repeat(64) }
     }
@@ -512,7 +513,7 @@ mod tests {
         assert!(!s.force_install());
     }
 
-    // ---------------------------------------------------------------- the DuoScreen rule: never during a session
+    // ---------------------------------------------------------------- never during a session
 
     #[test]
     fn the_users_update_waits_while_a_session_runs_and_goes_in_when_it_ends() {
@@ -602,7 +603,7 @@ mod tests {
         assert_eq!(none["dev"], true);
     }
 
-    // ---------------------------------------------------------------- PulseTray's rules, kept
+    // ---------------------------------------------------------------- one download, one install
 
     #[test]
     fn only_one_download_at_a_time_and_the_users_press_joins_an_automatic_one() {

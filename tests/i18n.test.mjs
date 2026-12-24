@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, basename } from "node:path";
 import { fileURLToPath } from "node:url";
-import { lib, read } from "./load.mjs";
+import { lib, read, shared } from "./load.mjs";
 
 const { dict, t, fill, isKey } = await lib("i18n");
 const link = await lib("link");
@@ -58,7 +58,7 @@ test("the update wording: Güncellemeleri Denetle, Güncelle, Daha Sonra, Şimdi
   assert.match(dict.tr.autoInstallHint, /ekran paylaşılmıyorken/);
   // the hint says what is sent, and it is only that
   assert.match(dict.tr.autoCheckHint, /Yalnızca uygulamanın adı ve sürümü/);
-  assert.match(read("src-tauri/src/updater.rs"), /format!\("\{base\}\?appName=\{APP_ID\}&currentVersion=\{current\}"\)/);
+  assert.match(shared("app-kit/src/updater.rs"), /format!\("\{base\}\?appName=\{\}&currentVersion=\{current\}", crate::app\(\)\.name\)/);
 });
 
 test("the design setting: Tasarım with Neumorfik / Cam, and the tip says it works with every theme", () => {
@@ -264,8 +264,8 @@ test("the backend's keys (errors, codec notes, link warnings, pairing results) a
 test("Rust texts that reach the UI follow its language: no Turkish-only text outside t() / tf!()", () => {
   // the engine's error details, decoder name and GPU label, and the tray menu (see crates/duo-core/src/lang.rs).
   // Not shown in the app: the synthetic test picture, the crash file, the identity key file's errors (the app does
-  // not start without it), the command-line tool's loopback run and its measurement tables.
-  const NOT_UI = ["synth.rs", "crashlog.rs", "keystore.rs", "loopback.rs", "stats.rs"];
+  // not start without it), the command-line tool's loopback run and its measurement tables, tests.
+  const NOT_UI = ["synth.rs", "crashlog.rs", "keystore.rs", "loopback.rs", "stats.rs", "kit_tests.rs"];
   const TURKISH = /[çğıöşüÇĞİÖŞÜ]/;
   let checked = 0;
   for (const f of rustFiles()) {

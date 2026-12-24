@@ -9,6 +9,20 @@ export function pctText(value: number | string, lang: Lang): string {
   return lang === "tr" ? `%${value}` : `${value}%`;
 }
 
+/** "800 B", "512 KB", "10.4 MB" (a point for decimals in both languages, like the rest of the app). */
+export function size(bytes: number, _lang: Lang): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "—";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  const mb = bytes / (1024 * 1024);
+  return `${mb < 100 ? mb.toFixed(1) : mb.toFixed(0)} MB`;
+}
+
+/** "2.1 MB/s". */
+export function rate(bytesPerSecond: number, lang: Lang): string {
+  return `${size(bytesPerSecond, lang)}/s`;
+}
+
 /** A small percentage with one decimal below 10 ("0.4%", "12%"); "0%" for nothing. */
 export function lossPct(v: number, lang: Lang): string {
   if (!Number.isFinite(v) || v <= 0) return pctText(0, lang);

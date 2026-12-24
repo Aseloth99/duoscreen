@@ -61,6 +61,8 @@ export function defaultSettings(): Settings {
     highPriority: true,
     allowTearing: false,
     softwareDecode: false,
+    softwareEncode: false,
+    screenSize: 0,
     allowInput: false,
     batterySaver: true,
     adaptiveResolution: true,
@@ -89,6 +91,7 @@ const idleSession = (): Session => ({
   width: 0,
   height: 0,
   encoder: "",
+  encoderSoftware: false,
   decoder: "",
   error: "",
   errorDetail: "",
@@ -129,6 +132,8 @@ const emptyLink = (): LinkStats => ({
   recovered: 0,
   retransmits: 0,
   keyframes: 0,
+  stages: { known: false, prepareMs: 0, networkMs: 0, decodeMs: 0, showMs: 0 },
+  lateMinute: 0,
   history: { rttMs: [], lossPct: [], bitrateMbps: [], latencyMs: [] },
 });
 
@@ -149,6 +154,8 @@ function goodLink(): LinkStats {
     recovered: 12,
     retransmits: 3,
     keyframes: 1,
+    stages: { known: true, prepareMs: 5.2, networkMs: 2.1, decodeMs: 2.6, showMs: 4.1 },
+    lateMinute: 0,
     history: {
       rttMs: series(60, 2.4, 0.8, 7),
       lossPct: series(60, 0.1, 0.1, 3),
@@ -175,6 +182,8 @@ function weakLink(): LinkStats {
     recovered: 418,
     retransmits: 96,
     keyframes: 7,
+    stages: { known: true, prepareMs: 7.4, networkMs: 27.8, decodeMs: 4.6, showMs: 8.2 },
+    lateMinute: 14,
     history: {
       rttMs: series(60, 22, 14, 9),
       lossPct: series(60, 4, 3.5, 4),
@@ -189,7 +198,7 @@ const MONITORS_SENDER: Monitor[] = [
   { id: "\\\\.\\DISPLAY3", name: "Virtual Display Driver", width: 1920, height: 1080, hz: 60, virtual: true, primary: false },
 ];
 const MONITORS_RECEIVER: Monitor[] = [
-  { id: "\\\\.\\DISPLAY1", name: "Dahili Ekran", width: 1920, height: 1080, hz: 60, virtual: false, primary: true },
+  { id: "\\\\.\\DISPLAY1", name: "Dahili Ekran", width: 2880, height: 1620, hz: 120, virtual: false, primary: true },
   { id: "\\\\.\\DISPLAY2", name: "LG 24MP59", width: 1920, height: 1080, hz: 75, virtual: false, primary: false },
 ];
 
@@ -213,9 +222,11 @@ export function sceneState(scene: Scene, now: number): AppState {
     monitors: MONITORS_SENDER,
     caps: {
       gpu: "NVIDIA GeForce RTX 4070",
-      encoders: ["NVIDIA H.264 Encoder MFT", "NVIDIA HEVC Encoder MFT", "Microsoft H.264 Encoder (yazılım)"],
+      encoders: ["H.264 4:2:0 — NVIDIA H.264 Encoder MFT", "HEVC 4:4:4 — NVIDIA HEVC Encoder MFT", "H.264 4:2:0 — Microsoft H.264 (yazılım, işlemcide)"],
       decoders: ["Microsoft H.264 (D3D11)", "Microsoft HEVC (D3D11)"],
       sharpText: true,
+      encoderFallback: false,
+      softwareEncoder: true,
     },
     firstRun: false,
     autostartActive: true,
@@ -236,7 +247,7 @@ export function sceneState(scene: Scene, now: number): AppState {
     settings.deviceName = "Salon-Laptop";
     s.identity = { id: LAPTOP.id, name: "Salon-Laptop", fingerprint: "77C2 E019 5B3A 0D94 C1F8 2E6B 9047 A3DD", addrs: ["192.168.1.23"] };
     s.monitors = MONITORS_RECEIVER;
-    s.caps = { gpu: "Intel(R) Iris(R) Xe Graphics", encoders: ["Intel Quick Sync H.264 Encoder MFT"], decoders: ["Microsoft H.264 (D3D11)", "Microsoft HEVC (D3D11)", "Microsoft H.264 (yazılım)"], sharpText: true };
+    s.caps = { gpu: "Intel(R) Iris(R) Xe Graphics", encoders: ["Intel Quick Sync H.264 Encoder MFT"], decoders: ["Microsoft H.264 (D3D11)", "Microsoft HEVC (D3D11)", "Microsoft H.264 (yazılım)"], sharpText: true, encoderFallback: false, softwareEncoder: true };
   }
   switch (scene) {
     case "welcome":
@@ -364,7 +375,7 @@ const NOTES = [
   "- İlk sürüm.",
 ].join("\n");
 
-/** A session holds an install back (like `session_busy` in lib.rs). */
+/** A session holds an install back (like `session_busy` in shell.rs). */
 export function sessionBusy(s: AppState): boolean {
   return ["streaming", "paused", "connecting", "pairing"].includes(s.session.phase) || s.pairing.active;
 }
@@ -570,6 +581,25 @@ export function createMock(search: string): Backend {
   if ((present === "hint" || present === "held") && state.session.phase === "streaming") {
     state.settings.presentationMode = true;
     state.presentation = { active: true, windows: state.settings.role === "sender" ? present : "" };
+  }
+  // ?mode=mirror: the sender mirrors although a virtual display driver is there (the tray offers "Ekranı Genişlet")
+  if (params.get("mode") === "mirror" && state.settings.role === "sender") {
+    state.settings.displayMode = "mirror";
+    state.displayMode = "mirror";
+    state.virtualDisplay = { ...state.virtualDisplay, state: "off" };
+  }
+  // ?screen=1080: the receiver's "Ekran Boyutu" (the extended screen's shorter side)
+  const screen = Number(params.get("screen"));
+  if (screen > 0 && state.settings.role === "receiver") state.settings.screenSize = screen;
+  // ?enc=sw|fallback: the sender encodes on the CPU ("Yazılımla Kodla" on, or the graphics card's encoder kept failing)
+  const enc = params.get("enc");
+  if ((enc === "sw" || enc === "fallback") && state.settings.role === "sender") {
+    state.settings.softwareEncode = enc === "sw";
+    state.caps.encoderFallback = enc === "fallback";
+    if (state.session.phase === "streaming") {
+      const en = state.settings.lang === "en";
+      state.session = { ...state.session, codec: "H.264 4:2:0", codecNote: "sharpOff", width: 1920, height: 1080, encoder: en ? "Microsoft H.264 (software, on the CPU)" : "Microsoft H.264 (yazılım, işlemcide)", encoderSoftware: true };
+    }
   }
   // ?reduced=1080|1440: a bad link lowered the running session's stream to that size (a 4K stream in the demo)
   const reduced = Number(params.get("reduced"));

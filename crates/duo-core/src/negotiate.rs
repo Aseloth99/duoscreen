@@ -93,6 +93,30 @@ pub fn stream_size(src: (u32, u32), user_cap: (u32, u32), decoder_max: (u32, u32
     (w, h)
 }
 
+/// "Ekran Boyutu": the extended screen a receiver with a `native` monitor asks for when its user chose `size` (the
+/// shorter side, see `config::SCREEN_SIZES`): the monitor's aspect ratio at that size, even numbers. None = the
+/// monitor's own size (0, or a choice not smaller than the monitor).
+pub fn sized_screen(native: (u32, u32), size: u32) -> Option<(u32, u32)> {
+    let (w, h) = native;
+    let short = w.min(h);
+    if size == 0 || w == 0 || h == 0 || size >= short {
+        return None;
+    }
+    let s = size as f64 / short as f64;
+    let even = |v: u32| ((v as f64 * s).round() as u32).max(2) & !1;
+    Some((even(w), even(h)))
+}
+
+/// The screen a sender makes and sizes the stream for: the receiver's monitor, or the smaller screen its user asked
+/// for ("Ekran Boyutu", `want`), never larger than the monitor and with its refresh rate. `display` = (w, h, hz).
+pub fn target_screen(display: Option<(u32, u32, u32)>, want: (u32, u32)) -> Option<(u32, u32, u32)> {
+    let (w, h, hz) = display?;
+    if want.0 >= 640 && want.1 >= 360 && want.0 <= w && want.1 <= h && (want.0, want.1) != (w, h) {
+        return Some((want.0 & !1, want.1 & !1, hz));
+    }
+    Some((w, h, hz))
+}
+
 /// The steps the stream's size may go down to when the link is bad ("Bağlantı kötüyse çözünürlüğü düşür").
 pub const LADDER_STEPS: [u32; 3] = [2160, 1440, 1080];
 
@@ -122,6 +146,39 @@ mod tests {
 
     fn s(codec: Codec, hw: bool) -> CodecSupport {
         CodecSupport { codec, hardware: hw, max_width: 4096, max_height: 2304, name: String::new() }
+    }
+
+    #[test]
+    fn a_smaller_screen_keeps_the_monitors_shape() {
+        // a 2880x1620 laptop asking for 1080p: 1920x1080
+        assert_eq!(sized_screen((2880, 1620), 1080), Some((1920, 1080)));
+        assert_eq!(sized_screen((2880, 1620), 1440), Some((2560, 1440)));
+        // 16:10 and a portrait monitor keep their shape (by the shorter side)
+        assert_eq!(sized_screen((2560, 1600), 1200), Some((1920, 1200)));
+        assert_eq!(sized_screen((2560, 1600), 1080), Some((1728, 1080)));
+        assert_eq!(sized_screen((1600, 2560), 1200), Some((1200, 1920)));
+        // its own size, or not smaller: nothing to ask for
+        assert_eq!(sized_screen((1920, 1080), 0), None);
+        assert_eq!(sized_screen((1920, 1080), 1080), None);
+        assert_eq!(sized_screen((1920, 1080), 1440), None);
+        assert_eq!(sized_screen((0, 0), 1080), None);
+        // odd results become even (4:2:0)
+        let (w, h) = sized_screen((1366, 768), 720).unwrap();
+        assert!(w % 2 == 0 && h % 2 == 0 && h == 720, "{w}x{h}");
+    }
+
+    #[test]
+    fn the_sender_follows_the_asked_size_only_within_the_monitor() {
+        let d = Some((2880, 1620, 120));
+        assert_eq!(target_screen(d, (1920, 1080)), Some((1920, 1080, 120)));
+        // nothing asked (an older receiver, or its own size): the monitor
+        assert_eq!(target_screen(d, (0, 0)), Some((2880, 1620, 120)));
+        assert_eq!(target_screen(d, (2880, 1620)), Some((2880, 1620, 120)));
+        // nonsense is not followed: larger than the monitor, tiny, or no monitor at all
+        assert_eq!(target_screen(d, (3840, 2160)), Some((2880, 1620, 120)));
+        assert_eq!(target_screen(d, (320, 200)), Some((2880, 1620, 120)));
+        assert_eq!(target_screen(None, (1920, 1080)), None);
+        assert_eq!(target_screen(d, (1921, 1081)), Some((1920, 1080, 120)), "even");
     }
 
     #[test]

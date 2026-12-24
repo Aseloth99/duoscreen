@@ -263,7 +263,7 @@ mod tests {
 
     /// Runs the trust step on both sides; `answer` = what each user presses in the dialog.
     fn run(a: &Ctx, b: &Ctx, want_pair: bool, answer: (bool, bool)) -> (Result<(), End>, Result<(), End>) {
-        let l = TcpListener::bind("127.0.0.1:39506").unwrap();
+        let l = TcpListener::bind("127.0.0.1:39646").unwrap();
         let bc = b.clone();
         let t = std::thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
@@ -288,7 +288,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        let s = TcpStream::connect("127.0.0.1:39506").unwrap();
+        let s = TcpStream::connect("127.0.0.1:39646").unwrap();
         let mut sec = handshake_initiator(s, &a.identity, 1, "Gönderici", want_pair).unwrap();
         let ra = establish_trust(a, &mut sec, want_pair, false);
         let rb = t.join().unwrap();

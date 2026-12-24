@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { lib, read } from "./load.mjs";
+import { lib, read, shared } from "./load.mjs";
 
 const backend = await lib("backend");
 const mock = await lib("mock");
@@ -182,10 +182,14 @@ test("mock data is made up (no real user names, paths or the developer's machine
 });
 
 /** Field names of a Rust struct (serde camelCase) and of a TypeScript interface. */
-function rustFields(rel, name) {
-  const m = read(rel).match(new RegExp(`pub struct ${name} \\{([\\s\\S]*?)\\n\\}`));
+function rustFields(rel, name, text = read(rel)) {
+  const m = text.match(new RegExp(`pub struct ${name} \\{([\\s\\S]*?)\\n\\}`));
   assert.ok(m, `${rel}: struct ${name}`);
-  return [...m[1].matchAll(/^\s*pub (\w+):/gm)].map((x) => x[1].replace(/_(\w)/g, (_, c) => c.toUpperCase())).sort();
+  // a #[serde(skip)] field never reaches the page
+  return [...m[1].matchAll(/^\s*(#\[serde\(skip\)\]\s*)?pub (\w+):/gm)]
+    .filter((x) => !x[1])
+    .map((x) => x[2].replace(/_(\w)/g, (_, c) => c.toUpperCase()))
+    .sort();
 }
 function tsFields(name) {
   const m = read("src/lib/api.ts").match(new RegExp(`export interface ${name} \\{([\\s\\S]*?)\\n\\}`));
@@ -197,19 +201,25 @@ test("the commands the Rust app registers and the events it sends are the ones b
   const lib = read("src-tauri/src/lib.rs");
   const handler = lib.match(/generate_handler!\[([\s\S]*?)\]/);
   assert.ok(handler, "generate_handler! in lib.rs");
-  const registered = handler[1].split(",").map((s) => s.trim()).filter(Boolean);
+  // (the window, the tray's menu and the updates are the shared package's: "update::get_update")
+  const registered = handler[1].split(",").map((s) => s.trim().split("::").pop()).filter(Boolean);
   assert.deepEqual([...registered].sort(), [...backend.COMMANDS].sort());
-  for (const [name, value] of [["STATE_EVENT", backend.STATE_EVENT], ["UPDATE_EVENT", backend.UPDATE_EVENT], ["OPEN_UPDATE_EVENT", backend.OPEN_UPDATE_EVENT]]) {
+  for (const [name, value] of [["STATE_EVENT", backend.STATE_EVENT], ["UPDATE_EVENT", backend.UPDATE_EVENT]]) {
     assert.ok(lib.includes(`pub const ${name}: &str = "${value}";`), name);
     assert.ok(read("src/lib/api.ts").includes(`"${value}"`), `api.ts documents ${value}`);
   }
+  // the shared package sends "<events>://<name>"
+  assert.match(lib, /events: "duo",/);
+  assert.equal(backend.OPEN_UPDATE_EVENT, "duo://open-update");
+  assert.match(shared("app-shell/src/window.rs"), /event\("open-update"\)/);
+  assert.ok(read("src/lib/api.ts").includes(`"${backend.OPEN_UPDATE_EVENT}"`));
 });
 
 test("the update status and offer have the same field names in Rust, api.ts and the mock", () => {
-  assert.deepEqual(tsFields("UpdateStatus"), rustFields("src-tauri/src/updatestate.rs", "UpdateStatus"));
+  assert.deepEqual(tsFields("UpdateStatus"), rustFields("updatestate.rs", "UpdateStatus", shared("app-kit/src/updatestate.rs")));
   assert.deepEqual(Object.keys(mock.updateState("offer", false)).sort(), tsFields("UpdateStatus"));
   // Offer: what serde sends (the address and the checksum are #[serde(skip)]: they never reach the page)
-  const offer = read("src-tauri/src/updater.rs").match(/pub struct Offer \{([\s\S]*?)\n\}/)[1];
+  const offer = shared("app-kit/src/updater.rs").match(/pub struct Offer \{([\s\S]*?)\n\}/)[1];
   const sent = [...offer.matchAll(/(#\[serde\(skip\)\]\s*)?pub (\w+):/g)].filter((m) => !m[1]).map((m) => m[2]).sort();
   assert.deepEqual(sent, ["mandatory", "notes", "size", "version"]);
   assert.deepEqual(tsFields("UpdateOffer"), sent);
@@ -221,6 +231,7 @@ test("the settings and status field names are the same in Rust and in api.ts (an
   assert.deepEqual(Object.keys(mock.defaultSettings()).sort(), tsFields("Settings"));
   assert.deepEqual(tsFields("Session"), rustFields("crates/duo-engine/src/status.rs", "SessionStatus"));
   assert.deepEqual(tsFields("LinkStats"), rustFields("crates/duo-engine/src/status.rs", "LinkStats"));
+  assert.deepEqual(tsFields("Stages"), rustFields("crates/duo-core/src/stages.rs", "Stages"));
   assert.deepEqual(tsFields("PairingPrompt"), rustFields("crates/duo-engine/src/status.rs", "PairingPrompt"));
 });
 
@@ -245,8 +256,11 @@ test("mock: Bağlantıyı Test Et runs about 3 s, ends with a verdict and a runn
   let s = await m.call("test_link", { id: before.trusted[0].id });
   assert.equal(s.linkTest.running, true);
   assert.equal(s.session.phase, "idle", "the session pauses for the test");
-  await new Promise((r) => setTimeout(r, 3400));
-  s = await m.call("get_state");
+  // (a busy computer's timers run late: wait for the end, not for a time)
+  for (let i = 0; i < 100 && s.linkTest.running; i++) {
+    await new Promise((r) => setTimeout(r, 200));
+    s = await m.call("get_state");
+  }
   assert.equal(s.linkTest.running, false);
   assert.equal(s.linkTest.progress, 1);
   assert.ok(opt.PRESETS.some((p) => p.id === s.linkTest.result.preset), s.linkTest.result.preset);

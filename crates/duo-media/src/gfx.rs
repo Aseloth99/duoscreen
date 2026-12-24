@@ -2,12 +2,11 @@
 //! (BGRA -> NV12 on the sender, NV12 -> BGRA on the receiver). Based on the phase 0 spike.
 use duo_core::lang;
 use duo_core::tf;
-use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::null_mut;
 
 use anyhow::{anyhow, Context, Result};
-use windows::core::{Interface, BOOL};
+use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
@@ -16,7 +15,6 @@ use windows::Win32::Graphics::Dxgi::*;
 
 pub const BIND_RT_SR: u32 = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
 pub const BIND_RT: u32 = D3D11_BIND_RENDER_TARGET.0 as u32;
-pub const BIND_SR: u32 = D3D11_BIND_SHADER_RESOURCE.0 as u32;
 pub const NV12: DXGI_FORMAT = DXGI_FORMAT_NV12;
 pub const BGRA: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 pub const AYUV: DXGI_FORMAT = DXGI_FORMAT_AYUV;
@@ -105,6 +103,11 @@ pub fn best_adapter() -> Option<usize> {
     list_adapters().ok()?.into_iter().filter(|a| !a.software).max_by_key(|a| a.vram_mb).map(|a| a.index)
 }
 
+/// [`best_adapter`]'s card (the one [`Gfx::best`] opens).
+pub fn best_adapter_info() -> Option<AdapterInfo> {
+    list_adapters().ok()?.into_iter().filter(|a| !a.software).max_by_key(|a| a.vram_mb)
+}
+
 pub struct Gfx {
     pub device: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
@@ -136,6 +139,14 @@ impl Gfx {
             }
         }
         Gfx::warp()
+    }
+
+    /// DXGI's LUID of this device's graphics card (None on WARP).
+    pub fn luid(&self) -> Option<(u32, i32)> {
+        if self.warp {
+            return None;
+        }
+        unsafe { self.adapter.GetDesc1().ok().map(|d| (d.AdapterLuid.LowPart, d.AdapterLuid.HighPart)) }
     }
 
     pub fn warp() -> Result<Gfx> {
@@ -221,29 +232,6 @@ impl Gfx {
         let mut t = None;
         unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut t))? };
         t.ok_or_else(|| anyhow!(lang::t("ara doku oluşturulamadı", "the staging texture could not be created")))
-    }
-
-    /// Waits until the GPU finished everything submitted so far (measurement and tests only; sleeps 100 µs
-    /// between checks instead of spinning). Returns the wait in µs.
-    pub fn wait_gpu(&self) -> Result<u64> {
-        unsafe {
-            let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
-            let mut q = None;
-            self.device.CreateQuery(&desc, Some(&mut q))?;
-            let q = q.ok_or_else(|| anyhow!(lang::t("sorgu yok", "no query")))?;
-            self.ctx.End(&q);
-            self.ctx.Flush();
-            let t0 = crate::clock::now_us();
-            let mut done = BOOL(0);
-            loop {
-                let _ = self.ctx.GetData(&q, Some(&mut done as *mut BOOL as *mut c_void), 4, 0);
-                if done.as_bool() || crate::clock::now_us() - t0 > 500_000 {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_micros(100));
-            }
-            Ok(crate::clock::now_us() - t0)
-        }
     }
 
     /// Reads a BGRA texture back (tests, PNG dumps).
@@ -422,12 +410,6 @@ impl Converter {
     pub fn set_source_rect(&self, w: u32, h: u32) {
         let r = windows::Win32::Foundation::RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
         unsafe { self.vctx.VideoProcessorSetStreamSourceRect(&self.vp, 0, true, Some(&r)) };
-    }
-
-    /// Forget cached views (after the textures they point at were replaced).
-    pub fn reset_views(&mut self) {
-        self.in_views.clear();
-        self.out_views.clear();
     }
 }
 

@@ -344,7 +344,7 @@ mod tests {
         let _ports = crate::port_lock();
         let a = Identity::generate().unwrap();
         let b = Identity::generate().unwrap();
-        let l = TcpListener::bind("127.0.0.1:39506").unwrap();
+        let l = TcpListener::bind("127.0.0.1:39646").unwrap();
         let bpub = *b.public();
         let t = std::thread::spawn(move || {
             let (s, _) = l.accept().unwrap();
@@ -359,7 +359,7 @@ mod tests {
             send(&sec.writer, &Ctrl::Pong { t: 42 }).unwrap();
             (sec.sas, sec.peer.name.clone())
         });
-        let s = TcpStream::connect("127.0.0.1:39506").unwrap();
+        let s = TcpStream::connect("127.0.0.1:39646").unwrap();
         let mut sec = handshake_initiator(s, &a, 1, "Gönderici", true).unwrap();
         assert_eq!(sec.peer.public, bpub);
         send(&sec.writer, &Ctrl::Ping { t: 42 }).unwrap();
@@ -377,30 +377,33 @@ mod tests {
     #[test]
     fn frame_reader_survives_split_frames() {
         let _ports = crate::port_lock();
-        let l = TcpListener::bind("127.0.0.1:39507").unwrap();
+        let l = TcpListener::bind("127.0.0.1:39647").unwrap();
+        let (gave_up, waited) = std::sync::mpsc::channel::<()>();
         let t = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
             let payload = vec![7u8; 1000];
             let mut v = (payload.len() as u32).to_le_bytes().to_vec();
             v.extend_from_slice(&payload);
-            // in three pieces with pauses longer than the reader's timeout
-            s.write_all(&v[..2]).unwrap();
-            std::thread::sleep(Duration::from_millis(120));
-            s.write_all(&v[2..500]).unwrap();
-            std::thread::sleep(Duration::from_millis(120));
-            s.write_all(&v[500..]).unwrap();
-            std::thread::sleep(Duration::from_millis(100));
+            // in three pieces, each only after the reader has given up waiting once
+            for piece in [&v[..2], &v[2..500], &v[500..]] {
+                s.write_all(piece).unwrap();
+                let _ = waited.recv();
+            }
         });
-        let mut c = TcpStream::connect("127.0.0.1:39507").unwrap();
+        let mut c = TcpStream::connect("127.0.0.1:39647").unwrap();
         c.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
         let mut r = FrameReader::default();
         let mut timeouts = 0;
         let f = loop {
             match r.poll(&mut c).unwrap() {
                 Some(f) => break f,
-                None => timeouts += 1,
+                None => {
+                    timeouts += 1;
+                    gave_up.send(()).unwrap();
+                }
             }
         };
+        drop(gave_up);
         assert_eq!(f, vec![7u8; 1000]);
         assert!(timeouts >= 2, "the frame really arrived in pieces");
         t.join().unwrap();

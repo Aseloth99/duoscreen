@@ -33,6 +33,8 @@ use crate::udpstream::UdpStream;
 
 /// How long STUN servers get (all asked at once).
 pub const STUN_WAIT: Duration = Duration::from_millis(1500);
+/// A STUN request with no answer yet is sent again this often within [`STUN_WAIT`].
+pub const STUN_RESEND: Duration = Duration::from_millis(400);
 /// A side that typed the code waits this long for the other side's offer before it says "not found".
 pub const JOIN_WAIT_MS: u64 = 20_000;
 /// Our offer goes out again this often while waiting (the other side reads the last two minutes)...
@@ -210,13 +212,24 @@ pub fn stun_query(sock: &UdpSocket, servers: &[String], wait: Duration) -> StunI
     }
     let mut got: Vec<(usize, SocketAddr)> = vec![];
     let t_end = now_us() + wait.as_micros() as u64;
+    // a request or its answer lost on the way (Wi-Fi, a busy PC): asked again, with the same transaction id, every
+    // STUN_RESEND until the wait is over (RFC 5389 retransmits too)
+    let mut next_resend = now_us() + STUN_RESEND.as_micros() as u64;
     let mut buf = [0u8; 1500];
     while !asked.is_empty() && got.len() < asked.len() {
         let now = now_us();
         if now >= t_end {
             break;
         }
-        let _ = sock.set_read_timeout(Some(Duration::from_micros((t_end - now).clamp(1_000, 50_000))));
+        if now >= next_resend {
+            for (i, a, txid) in &asked {
+                if !got.iter().any(|g| g.0 == *i) {
+                    let _ = sock.send_to(&stun::binding_request(txid), *a);
+                }
+            }
+            next_resend = now + STUN_RESEND.as_micros() as u64;
+        }
+        let _ = sock.set_read_timeout(Some(Duration::from_micros((t_end - now).min(next_resend - now).clamp(1_000, 50_000))));
         let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
         for (i, a, txid) in &asked {
             if *a == from && !got.iter().any(|g| g.0 == *i) {
@@ -484,6 +497,11 @@ pub struct FakeStun {
 
 impl FakeStun {
     pub fn start(fixed: Option<SocketAddr>) -> std::io::Result<FakeStun> {
+        Self::start_lossy(fixed, 0)
+    }
+
+    /// The first `drop_first` requests go unanswered (lost on the way).
+    pub fn start_lossy(fixed: Option<SocketAddr>, mut drop_first: u32) -> std::io::Result<FakeStun> {
         let sock = UdpSocket::bind("127.0.0.1:0")?;
         sock.set_read_timeout(Some(Duration::from_millis(50)))?;
         let addr = sock.local_addr()?;
@@ -494,6 +512,10 @@ impl FakeStun {
             while !stop2.load(Ordering::Relaxed) {
                 let Ok((n, from)) = sock.recv_from(&mut buf) else { continue };
                 if n < 20 || buf[..2] != [0, 1] {
+                    continue;
+                }
+                if drop_first > 0 {
+                    drop_first -= 1;
                     continue;
                 }
                 let mut txid = [0u8; 12];
@@ -551,6 +573,12 @@ mod tests {
         let info = stun_query(&sock, &[c.addr.to_string(), a.addr.to_string()], STUN_WAIT);
         assert_eq!(info.mapped, Some("203.0.113.9:40000".parse().unwrap()), "the first server's answer is used");
         assert!(info.varies);
+        // a request lost on the way: asked again within the wait
+        let lossy = FakeStun::start_lossy(None, 2).unwrap();
+        let t0 = now_us();
+        let info = stun_query(&sock, &[lossy.addr.to_string()], STUN_WAIT);
+        assert_eq!((info.mapped, info.answers), (Some(sock.local_addr().unwrap()), 1));
+        assert!(now_us() - t0 >= 2 * STUN_RESEND.as_micros() as u64, "answered only the third time");
         // nobody answers: within the wait, nothing mapped
         let silent = UdpSocket::bind("127.0.0.1:0").unwrap();
         let t0 = now_us();

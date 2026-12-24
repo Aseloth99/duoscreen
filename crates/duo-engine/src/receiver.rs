@@ -21,6 +21,7 @@ use duo_core::config::{Role, Settings};
 use duo_core::crypto::{MediaOpener, PublicKey};
 use duo_core::frame::{Assembler, AssemblerConfig, Event};
 use duo_core::link::{analyze_probe, ClockOffset, JitterEstimator, LossCounter, QueueDelay, RttEstimator};
+use duo_core::stages::Stages;
 use duo_core::proto::{
     Codec, CodecSupport, Ctrl, DisplayInfo, InputEvent, Media, Nack, PeerCaps, ProbeResult, RemoteStats, Report, StreamConfig,
     F_PARITY, F_RETX, KEYREQ_DECODER,
@@ -132,6 +133,8 @@ struct Job {
     data: Vec<u8>,
     frame_id: u32,
     t_cap: u64,
+    /// When its last packet arrived.
+    t_arrived: u64,
     key: bool,
     /// The picture's size from the shards (a sender may lower it on a bad link, see `PeerCaps::stream_resize`).
     width: u32,
@@ -179,6 +182,7 @@ type ThreadResult = Result<(), (&'static str, String)>;
 
 /// The running session: who it is with and its stop flag.
 /// What the statistics overlay shows (F2 in the full-screen window).
+#[derive(Clone, Copy)]
 struct OverlayNumbers<'a> {
     codec: &'a str,
     width: u32,
@@ -188,6 +192,7 @@ struct OverlayNumbers<'a> {
     mbps: f64,
     loss_pct: f64,
     rtt_ms: f64,
+    stages: Stages,
     decoder: &'a str,
     /// Control from here is on (the keys to leave differ).
     control: bool,
@@ -197,17 +202,35 @@ struct OverlayNumbers<'a> {
 fn overlay_lines(n: &OverlayNumbers, tr: bool) -> Vec<String> {
     let t = |tr_text: &'static str, en_text: &'static str| if tr { tr_text } else { en_text };
     let loss = if tr { format!("%{:.1}", n.loss_pct) } else { format!("{:.1}%", n.loss_pct) };
-    vec![
+    let mut v = vec![
         format!("{} · {}×{}", n.codec, n.width, n.height),
         format!("{:.0} fps · {} {:.0} ms", n.fps, t("gecikme", "latency"), n.latency_ms),
         format!("{:.1} Mbps · {} {loss} · RTT {:.1} ms", n.mbps, t("kayıp", "loss"), n.rtt_ms),
+    ];
+    // where that delay comes from (both sides measure it since 1.3)
+    if n.stages.known {
+        let s = n.stages;
+        v.push(format!(
+            "{} {:.0} + {} {:.0} + {} {:.0} + {} {:.0} ms",
+            t("hazırlama", "preparing"),
+            s.prepare_ms,
+            t("ağ", "network"),
+            s.network_ms,
+            t("çözme", "decoding"),
+            s.decode_ms,
+            t("ekran", "screen"),
+            s.show_ms
+        ));
+    }
+    v.extend([
         n.decoder.to_string(),
         if n.control {
             t("F2: istatistikleri gizle · Shift+Esc: tam ekrandan çık", "F2: hide the statistics · Shift+Esc: leave full screen").to_string()
         } else {
             t("F2: istatistikleri gizle", "F2: hide the statistics").to_string()
         },
-    ]
+    ]);
+    v
 }
 
 /// How long the opening note stays.
@@ -663,6 +686,8 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
     // what this PC's screen has (the sender says what it can play)
     let (has_touch, has_pen) = opt.digitizers.unwrap_or_else(duo_media::input::digitizers);
     let own_files = opt.settings.file_transfer && opt.files.is_some();
+    // "Ekran Boyutu": a smaller extended screen than this monitor, same shape (0 x 0 = its own size)
+    let want = duo_core::negotiate::sized_screen((display.width, display.height), opt.settings.screen_size).unwrap_or((0, 0));
     let caps = PeerCaps {
         app_version: env!("CARGO_PKG_VERSION").into(),
         os: "Windows".into(),
@@ -690,6 +715,8 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
             std::net::IpAddr::V4(ip) if !internet => crate::net::cable_mbps_toward(ip),
             _ => 0,
         },
+        want_width: want.0,
+        want_height: want.1,
     };
     send(&sec.writer, &Ctrl::Caps(caps.clone())).map_err(End::net)?;
     let mut pending_shapes: Vec<duo_core::proto::CursorShape> = vec![];
@@ -909,6 +936,8 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
     let mut hidden = false;
     let mut last_tick = now_us();
     let mut prev_present = present::PresentStats::default();
+    // the sender's half of the delay (0 until it says so; versions before 1.3 never do)
+    let mut sender_encode_ms = 0.0f64;
     let end: End = loop {
         if ctx.stopping() {
             break End::Stopped;
@@ -932,6 +961,7 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
             Ok(Some(Ctrl::Ping { t })) => {
                 let _ = send(&sec.writer, &Ctrl::Pong { t });
             }
+            Ok(Some(Ctrl::Stats(r))) => sender_encode_ms = r.encode_ms as f64,
             Ok(_) => {}
             Err(e) => break End::net(e),
         }
@@ -1011,6 +1041,16 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
             let lat_n = ps.latency_n - prev_present.latency_n;
             let latency_ms = if lat_n > 0 { (ps.latency_sum_us - prev_present.latency_sum_us) as f64 / lat_n as f64 / 1000.0 } else { 0.0 };
             let shown_fps = (ps.presented - prev_present.presented) as f64 / dt;
+            // the delay's parts on this side; the sender's half (encoding) comes in its statistics
+            let sn = ps.stage_n - prev_present.stage_n;
+            let part = |now: u64, was: u64| if sn > 0 { (now - was) as f64 / sn as f64 / 1000.0 } else { 0.0 };
+            let (arrive_ms, unpack_ms, show_ms) = (
+                part(ps.arrive_sum_us, prev_present.arrive_sum_us),
+                part(ps.decode_sum_us, prev_present.decode_sum_us),
+                part(ps.show_sum_us, prev_present.show_sum_us),
+            );
+            let stages = Stages::new(sender_encode_ms, arrive_ms, unpack_ms, show_ms);
+            let late = ps.late - prev_present.late;
             let dn = rs.decode_n.swap(0, Ordering::Relaxed);
             let du = rs.decode_us.swap(0, Ordering::Relaxed);
             st.push_second(
@@ -1034,6 +1074,8 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
                     retransmits: c.retx_shards,
                     keyframes: c.keyframes,
                     starved: false,
+                    stages,
+                    late,
                 },
             );
             let loss_pct = if sec1.expected > 0 { 100.0 * (1.0 - sec1.received as f64 / sec1.expected as f64).max(0.0) } else { 0.0 };
@@ -1050,6 +1092,7 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
                 mbps: sec1.bytes as f64 * 8.0 / dt / 1e6,
                 loss_pct,
                 rtt_ms: rs.srtt() as f64 / 1000.0,
+                stages,
                 decoder: &decoder_name,
                 control: offer.input,
             }, duo_core::lang::turkish()));
@@ -1092,6 +1135,11 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
                 shown_fps: shown_fps as f32,
                 decode_ms: if dn > 0 { (du as f64 / dn as f64 / 1000.0) as f32 } else { 0.0 },
                 latency_ms: latency_ms as f32,
+                arrive_ms: arrive_ms as f32,
+                unpack_ms: unpack_ms as f32,
+                show_ms: show_ms as f32,
+                late: late as u32,
+                encode_ms: 0.0,
                 hardware_decode: rs.hardware.load(Ordering::Relaxed),
             };
             let _ = send(&sec.writer, &Ctrl::Stats(stats));
@@ -1259,7 +1307,7 @@ fn media_thread(
                         continue;
                     }
                     let (key, width, height) = (f.key, f.width as u32, f.height as u32);
-                    let job = Job { data: f.data, frame_id: f.frame_id, t_cap: f.t_cap, key, width, height };
+                    let job = Job { data: f.data, frame_id: f.frame_id, t_cap: f.t_cap, t_arrived: now, key, width, height };
                     // counted before it goes in (the decode thread counts it out as it takes it)
                     let sent = if decode_queue_has_room(rs.queued.load(Ordering::Relaxed), now.saturating_sub(last_key_us)) {
                         rs.queued.fetch_add(1, Ordering::Relaxed);
@@ -1378,6 +1426,8 @@ fn decode_thread(
     duo_media::com_init();
     let _mm = MmcssGuard::join("Playback");
     let mut fails: VecDeque<u64> = VecDeque::new();
+    // when the last frames arrived, by their sample time (a decoder may hand out a picture one call later)
+    let mut arrived: VecDeque<(i64, u64)> = VecDeque::new();
     let codec: Codec = offer.codec;
     while !rs.stop.load(Ordering::Relaxed) {
         let job = match rx.recv_timeout(Duration::from_millis(100)) {
@@ -1414,9 +1464,14 @@ fn decode_thread(
         let t0 = now_us();
         let offset = rs.clock.lock().ok().and_then(|c| c.offset());
         let fid = job.frame_id;
-        let meta = move |st: i64| {
+        arrived.push_back(((job.t_cap * 10) as i64, job.t_arrived));
+        if arrived.len() > 16 {
+            arrived.pop_front();
+        }
+        let meta = |st: i64| {
             let t_cap = (st / 10).max(0) as u64;
-            SlotMeta { frame_id: fid, t_cap_local: offset.map(|o| (t_cap as i64 - o).max(0) as u64).unwrap_or(0), t_decoded: 0 }
+            let t_arrived = arrived.iter().rev().find(|a| a.0 == st).map_or(0, |a| a.1);
+            SlotMeta { frame_id: fid, t_cap_local: offset.map(|o| (t_cap as i64 - o).max(0) as u64).unwrap_or(0), t_arrived, t_decoded: 0 }
         };
         match stage.decode(&job.data, (job.t_cap * 10) as i64, meta) {
             Ok(n) => {
@@ -1477,9 +1532,15 @@ mod tests {
             mbps: 18.64,
             loss_pct: 0.12,
             rtt_ms: 2.43,
+            stages: Stages::default(),
             decoder: "Microsoft HEVC (D3D11)",
             control: false,
         };
+        // both sides measured: a line says where the delay comes from; an older sender: no such line
+        let full = OverlayNumbers { stages: Stages::new(5.6, 7.9, 3.2, 4.4), ..n };
+        assert_eq!(overlay_lines(&full, true)[3], "hazırlama 6 + ağ 2 + çözme 3 + ekran 4 ms");
+        assert_eq!(overlay_lines(&full, false)[3], "preparing 6 + network 2 + decoding 3 + screen 4 ms");
+        assert_eq!(overlay_lines(&full, true).len(), overlay_lines(&n, true).len() + 1);
         let tr = overlay_lines(&n, true);
         let en = overlay_lines(&n, false);
         assert_eq!(tr[0], "HEVC 4:4:4 · 1920×1080");

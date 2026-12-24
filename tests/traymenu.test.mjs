@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { lib, read } from "./load.mjs";
+import { lib, read, shared } from "./load.mjs";
 
 const { menuRows, menuStateFrom, HOTKEY } = await lib("traymenu");
 const { dict, t, fill } = await lib("i18n");
@@ -9,6 +9,7 @@ const mock = await lib("mock");
 
 /** A menu state with everything at its everyday value; `over` changes what a test is about. */
 const state = (over = {}) => ({
+  displayMode: "",
   windowVisible: true,
   role: "sender",
   sharing: false,
@@ -90,8 +91,9 @@ test("Çıkış is the red entry at the bottom; every icon exists", () => {
 });
 
 test("the page and the native fallback (tray.rs) say the same words in both languages", () => {
-  const rust = read("src-tauri/src/tray.rs");
-  for (const k of ["menuShow", "menuHide", "startSharing", "stopSharing", "reopenStream", "theme", "themeSystem", "themeDark", "themeLight", "menuQuit"]) {
+  // (Göster, Gizle, Tema and "Güncelle · vX" are the shared package's)
+  const rust = read("src-tauri/src/tray.rs") + shared("app-shell/src/tray.rs");
+  for (const k of ["menuShow", "menuHide", "startSharing", "stopSharing", "reopenStream", "menuToMirror", "menuToExtend", "theme", "themeSystem", "themeDark", "themeLight", "menuQuit"]) {
     assert.ok(rust.includes(`t("${dict.tr[k]}", "${dict.en[k]}")`), `tray.rs has t("${dict.tr[k]}", "${dict.en[k]}")`);
   }
   assert.ok(rust.includes('tf!("Güncelle · v{}", "Update · v{}"'), "the update entry");
@@ -112,7 +114,7 @@ test("Dosya Gönder… is there while the running session moves files, before Te
   assert.equal(menuStateFrom(app("connecting", true), true, null).files, false);
   const rust = read("src-tauri/src/tray.rs");
   assert.match(rust, /Some\("streaming"\) \| Some\("paused"\)/);
-  assert.match(rust, /"files" => t\("Dosya Gönder…", "Send Files…"\)/);
+  assert.match(rust, /Row::item\("files", t\("Dosya Gönder…", "Send Files…"\)\)/);
 });
 
 test("the menu's state is built like the backend builds it (tray.rs menu_state)", () => {
@@ -164,10 +166,10 @@ test("the menu state has the same fields in Rust, api.ts, traymenu.ts and the mo
   assert.equal((await mock.createMock("?mock=sender-streaming").call("tray_menu_state")).sharing, true);
 });
 
-test("the menu's events are the ones tray.rs sends", () => {
-  const rust = read("src-tauri/src/tray.rs");
-  assert.ok(rust.includes(`pub const MENU_STATE_EVENT: &str = "${backend.MENU_STATE_EVENT}";`));
-  assert.ok(rust.includes(`pub const MENU_SHOWN_EVENT: &str = "${backend.MENU_SHOWN_EVENT}";`));
+test("the menu's events are the ones app-shell's tray.rs sends", () => {
+  const rust = shared("app-shell/src/tray.rs");
+  assert.deepEqual([backend.MENU_STATE_EVENT, backend.MENU_SHOWN_EVENT], ["duo://menu-state", "duo://menu-shown"]);
+  for (const name of ["menu-state", "menu-shown"]) assert.ok(rust.includes(`event("${name}")`), name);
   for (const e of [backend.MENU_STATE_EVENT, backend.MENU_SHOWN_EVENT]) assert.ok(read("src/lib/api.ts").includes(`"${e}"`), `api.ts documents ${e}`);
   assert.ok(rust.includes('pub const MENU_LABEL: &str = "traymenu";'));
 });
@@ -190,13 +192,13 @@ test("the card's transparent frame is the same size in the page, its CSS and tra
   const page = read("src/routes/menu/+page.svelte");
   assert.match(page, /const PAD = 12;/);
   assert.match(page, /margin: 12px; \/\* PAD \*\//);
-  assert.match(read("src-tauri/src/tray.rs"), /pub const MENU_PAD: f64 = 12\.0;/);
+  assert.match(shared("app-shell/src/tray.rs"), /const MENU_PAD: f64 = 12\.0;/);
 });
 
 test("a hidden menu costs nothing: its web view stops drawing whenever it is hidden, and starts before it is shown", () => {
-  const rust = read("src-tauri/src/tray.rs");
+  const rust = shared("app-shell/src/tray.rs");
   const body = (name) => {
-    const i = rust.indexOf(`fn ${name}(`);
+    const i = rust.search(new RegExp(`fn ${name}[<(]`));
     assert.ok(i >= 0, name);
     return rust.slice(i, rust.indexOf("\n}\n", i));
   };
@@ -206,7 +208,7 @@ test("a hidden menu costs nothing: its web view stops drawing whenever it is hid
   assert.ok(show.indexOf("set_webview_visible(&w, true)") < show.indexOf("w.show()"), "drawing starts before the window appears");
   // waking it up on the pointer's arrival only gives the memory back, it never starts the drawing of a hidden window
   assert.doesNotMatch(body("warm_up"), /set_webview_visible/);
-  assert.doesNotMatch(body("menu_tick"), /set_webview_visible\([^)]*true/);
+  assert.doesNotMatch(body("tick"), /set_webview_visible\([^)]*true/);
 });
 
 test("the menu page stands alone: it never loads the main window's store", () => {
@@ -214,4 +216,23 @@ test("the menu page stands alone: it never loads the main window's store", () =>
   assert.doesNotMatch(page, /store\.svelte|#lib\/tr\.ts/);
   assert.ok(page.indexOf('import "../../app.css"') < page.indexOf('import "../../glass.css"'));
   assert.match(page, /applyStyle\(document\.documentElement, resolveStyle\(ms\?\.style\)\)/);
+});
+
+test("Genişlet / Yansıt: a sender with a virtual display driver switches in one click, right under the sharing entry", () => {
+  assert.deepEqual(ids(menuRows(state({ displayMode: "extend", sharing: true }), false)), ["hide", "share+keys", "mode", "theme", "--", "quit"]);
+  const to = (mode) => menuRows(state({ displayMode: mode }), false).find((r) => r.id === "mode");
+  assert.deepEqual([t("tr", to("extend").key), t("en", to("extend").key)], ["Ana Ekranı Yansıt", "Mirror the Main Screen"]);
+  assert.deepEqual([t("tr", to("mirror").key), t("en", to("mirror").key)], ["Ekranı Genişlet", "Extend the Screen"]);
+  // no driver (only mirroring is possible), or a receiver: no entry
+  assert.ok(!ids(menuRows(state(), false)).includes("mode"));
+  assert.ok(!ids(menuRows(state({ role: "receiver", displayMode: "extend" }), false)).includes("mode"));
+  // built like tray.rs menu_state: only a sender, only with a driver ("on" or "off"), the effective mode
+  const app = (role, vd, mode) => ({ settings: { role, theme: "dark", style: "glass", lang: "tr" }, session: { phase: "idle", peerId: "", error: "", streamHidden: false }, hotkeyActive: true, virtualDisplay: { state: vd }, displayMode: mode });
+  assert.equal(menuStateFrom(app("sender", "off", "extend"), true, null).displayMode, "extend");
+  assert.equal(menuStateFrom(app("sender", "on", "mirror"), true, null).displayMode, "mirror");
+  assert.equal(menuStateFrom(app("sender", "none", "mirror"), true, null).displayMode, "");
+  assert.equal(menuStateFrom(app("receiver", "on", "extend"), true, null).displayMode, "");
+  const rust = read("src-tauri/src/tray.rs");
+  assert.match(rust, /if ms\.display_mode == "extend" \{ t\("Ana Ekranı Yansıt", "Mirror the Main Screen"\) \}/);
+  assert.match(rust, /Some\("on"\) \| Some\("off"\)/);
 });

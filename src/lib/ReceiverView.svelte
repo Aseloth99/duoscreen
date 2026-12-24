@@ -83,7 +83,7 @@
         {/if}
       {/if}
       {#if streaming}
-        <LinkCard link={app.link} live={true} />
+        <LinkCard link={app.link} session={s} live={true} />
       {/if}
       {#if waiting || app.code.active || app.code.stage}
         <CodeConnect />

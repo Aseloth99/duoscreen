@@ -337,6 +337,10 @@ input:focus-visible {
   color: var(--warn-text);
 }
 
+/* what is behind a dialog (Dialog.svelte; Lumina has its picture there and blurs nothing) */
+.backdrop {
+  backdrop-filter: blur(1.5px);
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

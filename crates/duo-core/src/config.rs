@@ -126,6 +126,8 @@ impl DisplayMode {
 
 pub const DEFAULT_PORT: u16 = 39500;
 pub const FPS_CHOICES: [u32; 3] = [30, 60, 120];
+/// "Ekran Boyutu" choices (the extended screen's shorter side); 0 = the monitor's own resolution.
+pub const SCREEN_SIZES: [u32; 7] = [0, 720, 900, 1080, 1200, 1440, 1800];
 pub const MIN_MBPS: u32 = 5;
 pub const MAX_MBPS: u32 = 150;
 pub const NAME_MAX_CHARS: usize = 40;
@@ -145,6 +147,11 @@ pub struct Settings {
     /// Sender, "Yansıt" only: the monitor to mirror by id ("" = the primary one). Ignored while extending.
     pub capture_monitor: String,
     pub present_monitor: String,
+    /// Receiver: "Ekran Boyutu": the size of the extended screen the sender makes for this computer, by its shorter
+    /// side (one of [`SCREEN_SIZES`], the aspect ratio of this monitor kept); 0 = this monitor's own resolution. A
+    /// smaller screen shows everything larger (a high-resolution laptop at 1080p instead of tiny text at 2880x1620),
+    /// scaled up to the full monitor here. Each receiver keeps its own choice; senders before 1.3 ignore it.
+    pub screen_size: u32,
     pub max_width: u32,
     pub max_height: u32,
     pub max_fps: u32,
@@ -155,6 +162,10 @@ pub struct Settings {
     pub high_priority: bool,
     pub allow_tearing: bool,
     pub software_decode: bool,
+    /// Sender: "Yazılımla Kodla": Microsoft's H.264 encoder on the CPU instead of the graphics card's (for a driver
+    /// whose encoder misbehaves). Off by default: the software encoder is used by itself only when no hardware one
+    /// opens. At most 1080p and 60 fps.
+    pub software_encode: bool,
     /// Sender: "Diğer Bilgisayardan Kontrol": the receiver's mouse and keyboard may use the shared screen (while its
     /// full-screen picture has the focus). Off by default; only paired computers over the encrypted channel.
     pub allow_input: bool,
@@ -207,6 +218,7 @@ impl Default for Settings {
             display_mode: DisplayMode::Auto,
             capture_monitor: String::new(),
             present_monitor: String::new(),
+            screen_size: 0,
             max_width: 0,
             max_height: 0,
             max_fps: 60,
@@ -217,6 +229,7 @@ impl Default for Settings {
             high_priority: true,
             allow_tearing: false,
             software_decode: false,
+            software_encode: false,
             allow_input: false,
             battery_saver: true,
             adaptive_resolution: true,
@@ -250,6 +263,9 @@ impl Settings {
         let cap = |v: u32, lo: u32| if v == 0 { 0 } else { (v.clamp(lo, 7680)) & !1 };
         s.max_width = cap(s.max_width, 640);
         s.max_height = cap(s.max_height, 360);
+        if !SCREEN_SIZES.contains(&s.screen_size) {
+            s.screen_size = 0;
+        }
         s.max_fps = *FPS_CHOICES.iter().min_by_key(|f| (**f as i64 - s.max_fps as i64).abs()).unwrap_or(&60);
         s.max_bitrate_mbps = s.max_bitrate_mbps.clamp(MIN_MBPS, MAX_MBPS);
         if !(1024..=65000).contains(&s.base_port) {
@@ -469,6 +485,22 @@ mod tests {
     }
 
     #[test]
+    fn screen_size_takes_only_its_choices_and_a_1_2_0_file_has_none() {
+        // 1.2.0's settings have neither "screenSize" nor "softwareEncode": the monitor's size, the graphics card
+        let s = Settings::merged(&Settings::default(), &serde_json::json!({"role": "receiver", "softwareDecode": true})).unwrap();
+        assert_eq!((s.screen_size, s.software_encode), (0, false));
+        for ok in SCREEN_SIZES {
+            assert_eq!(Settings { screen_size: ok, ..Settings::default() }.sanitized("PC").screen_size, ok);
+        }
+        // anything else (a hand edit, a size of a newer version) is the monitor's own size
+        for bad in [1, 719, 1081, 4320, u32::MAX] {
+            assert_eq!(Settings { screen_size: bad, ..Settings::default() }.sanitized("PC").screen_size, 0, "{bad}");
+        }
+        let v = serde_json::to_value(Settings { screen_size: 1080, software_encode: true, ..Settings::default() }).unwrap();
+        assert_eq!((v["screenSize"].as_u64(), v["softwareEncode"].as_bool()), (Some(1080), Some(true)));
+    }
+
+    #[test]
     fn a_settings_file_from_before_the_style_setting_loads_whole() {
         // every field the first build wrote, no "style"
         let d = TempDir::new("old");
@@ -494,6 +526,8 @@ mod tests {
             display_mode: DisplayMode::Auto,
             capture_monitor: "\\\\.\\DISPLAY3".into(),
             present_monitor: String::new(),
+            // not in older files: the monitor's own size
+            screen_size: 0,
             max_width: 1920,
             max_height: 1080,
             max_fps: 120,
@@ -504,6 +538,8 @@ mod tests {
             high_priority: false,
             allow_tearing: true,
             software_decode: true,
+            // not in older files: the graphics card's encoder
+            software_encode: false,
             // not in older files: control stays off until the user turns it on; power saving on
             allow_input: false,
             battery_saver: true,
