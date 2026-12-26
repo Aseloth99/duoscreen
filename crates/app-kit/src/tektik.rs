@@ -105,6 +105,8 @@ pub struct Setup {
     pub start_menu: PathBuf,
     pub desktop: PathBuf,
     pub tr: bool,
+    /// The name people see (`App::shown`).
+    pub title: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -121,7 +123,16 @@ impl Setup {
     }
 
     pub fn shortcuts(&self) -> [PathBuf; 2] {
-        [self.start_menu.join(format!("{}.lnk", app())), self.desktop.join(format!("{}.lnk", app()))]
+        self.links(&self.title)
+    }
+
+    /// The shortcuts from before the app got its new name (none for one that was never renamed).
+    fn old_shortcuts(&self) -> Vec<PathBuf> {
+        if self.title == app() { Vec::new() } else { self.links(app()).into() }
+    }
+
+    fn links(&self, name: &str) -> [PathBuf; 2] {
+        [&self.start_menu, &self.desktop].map(|d| d.join(format!("{name}.lnk")))
     }
 
     /// The message in the app's language (`tr`): every text is a [Turkish, English] pair.
@@ -135,7 +146,7 @@ impl Setup {
             "failed" => ["{app} kurulamadı; kurulmadan açılıyor.\n\n{error}", "{app} could not be installed; it opens without installing.\n\n{error}"],
             _ => ["", ""],
         };
-        (if self.tr { tr } else { en }).replace("{app}", app())
+        (if self.tr { tr } else { en }).replace("{app}", &self.title)
     }
 }
 
@@ -170,7 +181,7 @@ fn entry_values(s: &Setup, fresh: bool) -> Entry {
     if fresh {
         let t = target.display().to_string();
         let text = |v: String| RegVal::Text(v);
-        e.insert("DisplayName".into(), text(app().into()));
+        e.insert("DisplayName".into(), text(s.title.clone()));
         e.insert("Publisher".into(), text(PUBLISHER.into()));
         e.insert("URLInfoAbout".into(), text(ABOUT_URL.into()));
         e.insert("DisplayIcon".into(), text(format!("{t},0")));
@@ -345,8 +356,31 @@ pub fn install(s: &Setup, sys: &mut dyn System, ui: &mut dyn Ui, args: &[String]
             let _ = sys.make_shortcut(&lnk, &target, &s.app_id);
         }
     }
+    for old in s.old_shortcuts() {
+        remove_ours(&old, s, sys);
+    }
     // Could not start it (e.g. quarantined): the program goes on as the portable app instead of nothing at all.
     sys.launch(&target, args).is_ok()
+}
+
+/// The shortcut goes if it starts the installed copy; another one of the same name stays.
+fn remove_ours(lnk: &Path, s: &Setup, sys: &dyn System) -> bool {
+    lnk.is_file() && inside(&sys.shortcut_target(lnk), &s.install_dir) && std::fs::remove_file(lnk).is_ok()
+}
+
+/// The app has a new name since this copy was installed: its shortcuts and its entry get it. A shortcut the user has
+/// deleted does not come back.
+fn take_new_name(entry: &Option<Entry>, s: &Setup, sys: &mut dyn System) {
+    let listed = entry.as_ref().and_then(|e| e.get("DisplayName"));
+    if s.title == app() || listed != Some(&RegVal::Text(app().into())) {
+        return;
+    }
+    for (old, new) in s.old_shortcuts().iter().zip(s.shortcuts()) {
+        if remove_ours(old, s, sys) {
+            let _ = sys.make_shortcut(&new, &s.installed_exe(), &s.app_id);
+        }
+    }
+    let _ = sys.write_uninstall(&Entry::from([("DisplayName".to_string(), RegVal::Text(s.title.clone()))]));
 }
 
 /// Same size and bytes: the installed copy already is this very exe.
@@ -380,8 +414,11 @@ pub fn refresh(s: &Setup, sys: &mut dyn System) {
     if entry.is_none() || foreign(&entry, s) {
         sys.delete_uninstall();
         let _ = sys.write_uninstall(&entry_values(s, true));
-    } else if displayed_version(&entry) != s.version {
-        let _ = sys.write_uninstall(&entry_values(s, false));
+    } else {
+        if displayed_version(&entry) != s.version {
+            let _ = sys.write_uninstall(&entry_values(s, false));
+        }
+        take_new_name(&entry, s, sys);
     }
 }
 
@@ -405,10 +442,8 @@ pub fn uninstall(s: &Setup, sys: &mut dyn System, ui: &mut dyn Ui, quiet: bool) 
             sys.delete_run(&name);
         }
     }
-    for lnk in s.shortcuts() {
-        if lnk.is_file() && inside(&sys.shortcut_target(&lnk), &s.install_dir) {
-            let _ = std::fs::remove_file(&lnk);
-        }
+    for lnk in s.shortcuts().into_iter().chain(s.old_shortcuts()) {
+        remove_ours(&lnk, s, sys);
     }
     if !theirs(&sys.read_uninstall(), s) {
         sys.delete_uninstall(); // the setup program's live entry (same name) stays: it uninstalls its own copy
@@ -464,6 +499,7 @@ pub fn handle_with(args: &[String], exe: &Path, version: &str, test_root: Option
                 start_menu: root.join("Baslat"),
                 desktop: root.join("Masaustu"),
                 tr: true,
+                title: crate::app().shown().into(),
             };
             for d in [root.join("Baslat"), root.join("Masaustu")] {
                 let _ = std::fs::create_dir_all(d);
@@ -474,7 +510,8 @@ pub fn handle_with(args: &[String], exe: &Path, version: &str, test_root: Option
         None => {
             let fail = if removing { Some(1) } else { None };
             let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return fail };
-            let (start_menu, desktop) = if acting { win::shell_folders() } else { (PathBuf::new(), PathBuf::new()) };
+            // (a renamed app may have to rename the shortcuts of its installed copy)
+            let (start_menu, desktop) = if acting || !crate::app().title.is_empty() { win::shell_folders() } else { (PathBuf::new(), PathBuf::new()) };
             let s = Setup {
                 version: version.into(),
                 exe: exe.into(),
@@ -484,6 +521,7 @@ pub fn handle_with(args: &[String], exe: &Path, version: &str, test_root: Option
                 desktop,
                 // (only a process that shows a message needs it)
                 tr: acting && crate::lang::ui_turkish(&(crate::app().language)()),
+                title: crate::app().shown().into(),
             };
             (s, Box::new(win::WinSystem), Box::new(win::BoxUi))
         }
@@ -598,7 +636,7 @@ impl Ui for TestUi {
 
 #[cfg(windows)]
 pub mod win {
-    use super::{Ask, Entry, RegVal, System, Ui, RUN_KEY, app, uninstall_key};
+    use super::{Ask, Entry, RegVal, System, Ui, RUN_KEY, uninstall_key};
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use windows::core::{Interface, GUID, PCWSTR, PWSTR};
@@ -723,7 +761,7 @@ pub mod win {
                 let d = wide_path(dir);
                 link.SetWorkingDirectory(PCWSTR(d.as_ptr())).map_err(err)?;
             }
-            let desc = wide(app());
+            let desc = wide(crate::app().shown());
             link.SetDescription(PCWSTR(desc.as_ptr())).map_err(err)?;
             link.SetIconLocation(PCWSTR(t.as_ptr()), 0).map_err(err)?;
             if !app_id.is_empty() {
@@ -991,7 +1029,7 @@ pub mod win {
 
     impl Ui for BoxUi {
         fn ask(&mut self, text: &str, kind: Ask) -> bool {
-            let (t, title) = (wide(text), wide(app()));
+            let (t, title) = (wide(text), wide(crate::app().shown()));
             let style = match kind {
                 Ask::Retry => MB_RETRYCANCEL | MB_ICONWARNING,
                 Ask::Confirm => MB_YESNO | MB_ICONQUESTION,
@@ -1001,7 +1039,7 @@ pub mod win {
         }
 
         fn tell(&mut self, text: &str) {
-            let (t, title) = (wide(text), wide(app()));
+            let (t, title) = (wide(text), wide(crate::app().shown()));
             unsafe {
                 MessageBoxW(None, PCWSTR(t.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
             }
@@ -1173,6 +1211,7 @@ mod tests {
             start_menu: dir.join("Start"),
             desktop: dir.join("Desktop"),
             tr: true,
+            title: "SampleApp".into(),
         }
     }
 
@@ -1551,6 +1590,30 @@ mod tests {
         let (programs, desktop) = win::shell_folders();
         assert!(programs.to_string_lossy().ends_with("Start Menu\\Programs"));
         assert!(desktop.is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_renamed_app_shows_its_new_name() {
+        let dir = temp("renamed");
+        let (old, new) = (setup(&dir), Setup { title: "Sample Slim".into(), version: "1.1.0".into(), ..setup(&dir) });
+        let mut sys = Fake::default();
+        install(&old, &mut sys, &mut Answers::default(), &[]);
+        std::fs::remove_file(&old.shortcuts()[1]).unwrap(); // the user does not want one on the desktop
+        // the installed copy updated itself and starts under its new name
+        let installed = Setup { exe: old.installed_exe(), ..Setup { title: "Sample Slim".into(), version: "1.1.0".into(), ..setup(&dir) } };
+        refresh(&installed, &mut sys);
+        assert_eq!((text(&sys.entry, "DisplayName").as_str(), text(&sys.entry, "DisplayVersion").as_str()), ("Sample Slim", "1.1.0"));
+        assert!(new.shortcuts()[0].is_file() && !old.shortcuts()[0].exists(), "the shortcut is renamed");
+        assert!(!new.shortcuts()[1].exists(), "a deleted one does not come back");
+        // a shortcut of the old name that starts something else is not ours
+        fake_exe(&dir.join("else.exe"), b"else");
+        sys.make_shortcut(&old.shortcuts()[1], &dir.join("else.exe"), "").unwrap();
+        // the renamed download over an old installation, then away with it: nothing of either name stays
+        install(&new, &mut sys, &mut Answers::default(), &[]);
+        assert!(new.shortcuts().iter().all(|l| l.is_file()));
+        uninstall(&installed, &mut sys, &mut Answers::default(), true);
+        assert!(new.shortcuts().iter().all(|l| !l.exists()) && old.shortcuts()[1].is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

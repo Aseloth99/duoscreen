@@ -341,6 +341,11 @@ input:focus-visible {
 .backdrop {
   backdrop-filter: blur(1.5px);
 }
+/* what says "working" goes on in steps while nobody is at the window (calm.ts): searching for a PC that is off may last
+   all day, and an animation at the screen's full rate costs half a processor core */
+:root[data-calm] :is(.pulse, .spin) {
+  animation-timing-function: steps(8) !important;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

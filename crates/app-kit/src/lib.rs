@@ -36,6 +36,9 @@ pub mod updatestate;
 pub struct App {
     /// The name on the update server, of the exe, the shortcuts and the folders ("SampleApp").
     pub name: &'static str,
+    /// The name people see where it is another one: the shortcuts, Settings > Apps, the installer's messages. An app that
+    /// was renamed keeps `name` (its folders, its exe and its place on the update server); not said = `name`.
+    pub title: &'static str,
     pub version: &'static str,
     /// tauri.conf.json `identifier`.
     pub identifier: &'static str,
@@ -61,6 +64,7 @@ impl App {
     /// What an app does not say about itself.
     pub const UNSAID: App = App {
         name: "",
+        title: "",
         version: "",
         identifier: "",
         folder: "",
@@ -71,6 +75,11 @@ impl App {
         removed: |_| {},
         removal_note: |_| String::new(),
     };
+
+    /// The name to show.
+    pub fn shown(&self) -> &'static str {
+        if self.title.is_empty() { self.name } else { self.title }
+    }
 
     /// `SAMPLEAPP_<what>` of this process, if it says anything.
     pub fn env(&self, what: &str) -> Option<OsString> {
