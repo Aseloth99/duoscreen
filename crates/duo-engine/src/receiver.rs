@@ -201,11 +201,13 @@ struct OverlayNumbers<'a> {
 /// The overlay's lines in the app's language (numbers rounded like the Link Quality card).
 fn overlay_lines(n: &OverlayNumbers, tr: bool) -> Vec<String> {
     let t = |tr_text: &'static str, en_text: &'static str| if tr { tr_text } else { en_text };
-    let loss = if tr { format!("%{:.1}", n.loss_pct) } else { format!("{:.1}%", n.loss_pct) };
+    // decimals as the language writes them
+    let num = |v: f64| if tr { format!("{v:.1}").replace('.', ",") } else { format!("{v:.1}") };
+    let loss = if tr { format!("%{}", num(n.loss_pct)) } else { format!("{}%", num(n.loss_pct)) };
     let mut v = vec![
         format!("{} · {}×{}", n.codec, n.width, n.height),
         format!("{:.0} fps · {} {:.0} ms", n.fps, t("gecikme", "latency"), n.latency_ms),
-        format!("{:.1} Mbps · {} {loss} · RTT {:.1} ms", n.mbps, t("kayıp", "loss"), n.rtt_ms),
+        format!("{} Mbps · {} {loss} · RTT {} ms", num(n.mbps), t("kayıp", "loss"), num(n.rtt_ms)),
     ];
     // where that delay comes from (both sides measure it since 1.3)
     if n.stages.known {
@@ -1545,7 +1547,7 @@ mod tests {
         let en = overlay_lines(&n, false);
         assert_eq!(tr[0], "HEVC 4:4:4 · 1920×1080");
         assert_eq!(tr[1], "60 fps · gecikme 14 ms");
-        assert_eq!(tr[2], "18.6 Mbps · kayıp %0.1 · RTT 2.4 ms");
+        assert_eq!(tr[2], "18,6 Mbps · kayıp %0,1 · RTT 2,4 ms");
         assert_eq!(en[2], "18.6 Mbps · loss 0.1% · RTT 2.4 ms");
         assert_eq!(en.last().unwrap(), "F2: hide the statistics");
         assert_eq!(tr.len(), en.len());

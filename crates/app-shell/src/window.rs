@@ -1,7 +1,8 @@
 //! The main window: its own title bar's buttons, and hiding to the tray instead of closing.
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, WindowEvent};
+use tauri::utils::config::WindowConfig;
+use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 use crate::shell;
 
@@ -15,6 +16,14 @@ pub fn set_webview_visible<R: Runtime>(window: &WebviewWindow<R>, visible: bool)
     let _ = window.with_webview(move |wv| unsafe {
         let _ = wv.controller().SetIsVisible(visible);
     });
+}
+
+/// The builder of a window of tauri.conf.json, for every window of every app: without the browser's own keys. The page is
+/// not a web page: F5 and Ctrl+R would load it again and forget what is being written, Ctrl+P would print it. Copy,
+/// paste and the page's own shortcuts go on working. (A debug build keeps the keys. They are said to the builder: a
+/// WebView2 that has begun its first page takes this setting only with the next one.)
+pub fn builder<'a, R: Runtime>(app: &'a AppHandle<R>, cfg: &WindowConfig) -> tauri::Result<WebviewWindowBuilder<'a, R, AppHandle<R>>> {
+    Ok(WebviewWindowBuilder::from_config(app, cfg)?.browser_accelerator_keys(cfg!(debug_assertions)))
 }
 
 fn on_screen<R: Runtime>(w: &WebviewWindow<R>) -> bool {

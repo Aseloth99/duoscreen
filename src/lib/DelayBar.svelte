@@ -2,8 +2,7 @@
   /** Where the picture's delay comes from: one bar in four parts, each named with its time, and what holds it up. */
   import type { LinkStats, Session } from "./api";
   import { delayParts, delayReason } from "./delay";
-  import { ms } from "./format";
-  import { tr } from "./tr";
+  import { tr, ms } from "./tr";
   import { tip } from "./tip.svelte";
 
   let { link, session }: { link: LinkStats; session: Session } = $props();
@@ -18,12 +17,12 @@
     <span class="lab">{tr("delayTitle")}</span>
     <div class="bar" aria-hidden="true">
       {#each parts as p (p.id)}
-        {#if p.ms > 0}<i class={p.id} style:flex-grow={p.share} use:tip={`${tr(p.key)}: ${text(p.ms)}. ${tr(p.tip)}`}></i>{/if}
+        {#if p.ms > 0}<i class={p.id} style:flex-grow={p.share} {@attach tip(() => `${tr(p.key)}: ${text(p.ms)}. ${tr(p.tip)}`)}></i>{/if}
       {/each}
     </div>
     <ul>
       {#each parts as p (p.id)}
-        <li use:tip={tr(p.tip)}><i class={p.id}></i><span>{tr(p.key)}</span> <b>{text(p.ms)}</b></li>
+        <li {@attach tip(() => tr(p.tip))}><i class={p.id}></i><span>{tr(p.key)}</span> <b>{text(p.ms)}</b></li>
       {/each}
     </ul>
     {#if reason}

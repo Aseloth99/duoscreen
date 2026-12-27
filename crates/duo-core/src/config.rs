@@ -62,6 +62,23 @@ pub enum StyleMode {
     Glass,
 }
 
+/// "Renk": the colour of marks and buttons, one of the family's ten (`src/lib/prefs.ts` has their shades).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Accent {
+    Cyan,
+    Blue,
+    #[default]
+    Teal,
+    Indigo,
+    Violet,
+    Rose,
+    Orange,
+    Red,
+    Green,
+    Yellow,
+}
+
 /// "auto" = "Keskin Yazı" (HEVC 4:4:4) when both sides do it in hardware, else H.264 4:2:0; "sharp" = Keskin Yazı
 /// whenever both sides can (also a software decoder); "h264" = always H.264 4:2:0 (motion, games, weak links).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -140,6 +157,7 @@ pub struct Settings {
     pub lang: LangPref,
     pub theme: ThemeMode,
     pub style: StyleMode,
+    pub accent: Accent,
     pub autostart: bool,
     pub auto_connect: bool,
     /// Sender: "Genişlet" (the virtual display) or "Yansıt" (`capture_monitor`); see [`DisplayMode`].
@@ -213,6 +231,7 @@ impl Default for Settings {
             lang: LangPref::Auto,
             theme: ThemeMode::System,
             style: StyleMode::Neumorphic,
+            accent: Accent::Teal,
             autostart: true,
             auto_connect: true,
             display_mode: DisplayMode::Auto,
@@ -247,6 +266,25 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// "Varsayılanlara Sıfırla": as on the first day, except what this computer is to the other one (its role, its name,
+    /// the port both sides must agree on, which screen, extended or mirrored, and whether they connect by themselves:
+    /// a reset must not begin to share the screen), the start with Windows, and what the settings page does not show.
+    pub fn reset(&self) -> Settings {
+        Settings {
+            role: self.role,
+            device_name: self.device_name.clone(),
+            base_port: self.base_port,
+            autostart: self.autostart,
+            auto_connect: self.auto_connect,
+            display_mode: self.display_mode,
+            capture_monitor: self.capture_monitor.clone(),
+            present_monitor: self.present_monitor.clone(),
+            hidden_network_warnings: self.hidden_network_warnings.clone(),
+            rendezvous_url: self.rendezvous_url.clone(),
+            ..Settings::default()
+        }
+    }
+
     /// A copy with every field inside its allowed range; `fallback_name` fills an empty device name.
     pub fn sanitized(&self, fallback_name: &str) -> Settings {
         let mut s = self.clone();
@@ -415,7 +453,7 @@ mod tests {
         let s = Settings::default();
         let v = serde_json::to_value(&s).unwrap();
         for key in [
-            "role", "deviceName", "lang", "theme", "style", "autostart", "autoConnect", "displayMode", "captureMonitor",
+            "role", "deviceName", "lang", "theme", "style", "accent", "autostart", "autoConnect", "displayMode", "captureMonitor",
             "presentMonitor", "maxWidth", "maxHeight", "maxFps", "maxBitrateMbps", "codec", "fec", "basePort",
             "highPriority", "allowTearing", "softwareDecode", "allowInput", "batterySaver", "adaptiveResolution", "hotkey", "clipboard", "fileTransfer", "autoCheckUpdates",
             "autoInstallUpdates", "hiddenNetworkWarnings", "audioToPeer", "presentationMode", "rendezvousUrl",
@@ -428,6 +466,7 @@ mod tests {
         assert_eq!(v["displayMode"], "auto");
         assert_eq!(v["theme"], "system");
         assert_eq!(v["style"], "neumorphic");
+        assert_eq!(v["accent"], "teal");
         assert_eq!(v["basePort"], 39500);
         assert_eq!(v["maxFps"], 60);
         assert!(s.autostart && s.auto_connect && s.high_priority && !s.allow_tearing);
@@ -501,6 +540,52 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_keeps_what_this_computer_is_to_the_other_one() {
+        let changed = Settings {
+            role: Role::Receiver,
+            device_name: "Salon".into(),
+            base_port: 39600,
+            autostart: false,
+            auto_connect: false,
+            display_mode: DisplayMode::Mirror,
+            capture_monitor: "DISPLAY1".into(),
+            hidden_network_warnings: vec!["Ev".into()],
+            rendezvous_url: "https://relay.example".into(),
+            theme: ThemeMode::Dark,
+            style: StyleMode::Glass,
+            accent: Accent::Rose,
+            max_fps: 120,
+            allow_input: true,
+            clipboard: true,
+            file_transfer: false,
+            auto_check_updates: false,
+            present_monitor: "DISPLAY2".into(),
+            ..Settings::default()
+        };
+        let r = changed.reset();
+        assert_eq!((r.role, r.device_name.as_str(), r.base_port, r.autostart), (Role::Receiver, "Salon", 39600, false));
+        assert!(!r.auto_connect && r.display_mode == DisplayMode::Mirror, "sharing does not begin by itself");
+        assert_eq!((r.capture_monitor.as_str(), r.present_monitor.as_str()), ("DISPLAY1", "DISPLAY2"));
+        assert_eq!((r.hidden_network_warnings.len(), r.rendezvous_url.as_str()), (1, "https://relay.example"));
+        let d = Settings::default();
+        let first_day = Settings {
+            role: d.role,
+            device_name: d.device_name.clone(),
+            base_port: d.base_port,
+            autostart: d.autostart,
+            auto_connect: d.auto_connect,
+            display_mode: d.display_mode,
+            capture_monitor: d.capture_monitor.clone(),
+            present_monitor: d.present_monitor.clone(),
+            hidden_network_warnings: d.hidden_network_warnings.clone(),
+            rendezvous_url: d.rendezvous_url.clone(),
+            ..r.clone()
+        };
+        assert_eq!(first_day, d, "everything else is as on the first day");
+        assert_eq!(r.reset(), r);
+    }
+
+    #[test]
     fn a_settings_file_from_before_the_style_setting_loads_whole() {
         // every field the first build wrote, no "style"
         let d = TempDir::new("old");
@@ -520,6 +605,7 @@ mod tests {
             lang: LangPref::Tr,
             theme: ThemeMode::Dark,
             style: StyleMode::Neumorphic,
+            accent: Accent::Teal,
             autostart: false,
             auto_connect: false,
             // not in older files: never chosen, decided by whether a virtual display driver is there

@@ -95,10 +95,10 @@
               </button>
             {/if}
             {#if r.canWake && !r.online}
-              <button class="btn sm" use:tip={tr("wakeHint")} onclick={() => wake(r)}>{tr("wake")}</button>
+              <button class="btn sm" {@attach tip(() => tr("wakeHint"))} onclick={() => wake(r)}>{tr("wake")}</button>
             {/if}
             {#if r.paired}
-              <button class="icon-btn sm" use:tip={tr("forget")} aria-label={tr("forget")} onclick={() => (forgetting = r)}>
+              <button class="icon-btn sm" {@attach tip(() => tr("forget"))} aria-label={tr("forget")} onclick={() => (forgetting = r)}>
                 <Icon name="trash" size={14} />
               </button>
             {/if}

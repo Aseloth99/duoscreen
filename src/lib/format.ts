@@ -1,48 +1,54 @@
 /**
- * Number and text formatting for the UI (pure; tested with node --test). Decimals use a point in both languages,
- * as in PulseTray; the percent sign goes in front in Turkish ("%2.5") and behind in English ("2.5%").
+ * Number and text formatting for the UI (pure; tested with node --test), the way the other apps write them: "47,3 MB/sn"
+ * and "%2,5" in Turkish, "47.3 MB/s" and "2.5%" in English. Components use the ones of tr.ts, which know the language.
  */
 import type { Lang } from "./i18n";
+
+/** A number with its decimals: "12,3" / "12.3". */
+export function num(v: number, digits: number, lang: Lang): string {
+  const s = v.toFixed(digits);
+  return lang === "tr" ? s.replace(".", ",") : s;
+}
 
 /** The percent sign around a number that is already written out. */
 export function pctText(value: number | string, lang: Lang): string {
   return lang === "tr" ? `%${value}` : `${value}%`;
 }
 
-/** "800 B", "512 KB", "10.4 MB" (a point for decimals in both languages, like the rest of the app). */
-export function size(bytes: number, _lang: Lang): string {
+/** "800 B", "512 KB", "10,4 MB". */
+export function size(bytes: number, lang: Lang): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "—";
   if (bytes < 1024) return `${Math.round(bytes)} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   const mb = bytes / (1024 * 1024);
-  return `${mb < 100 ? mb.toFixed(1) : mb.toFixed(0)} MB`;
+  return `${num(mb, mb < 100 ? 1 : 0, lang)} MB`;
 }
 
-/** "2.1 MB/s". */
+/** "2,1 MB/sn" / "2.1 MB/s". */
 export function rate(bytesPerSecond: number, lang: Lang): string {
-  return `${size(bytesPerSecond, lang)}/s`;
+  return `${size(bytesPerSecond, lang)}/${lang === "tr" ? "sn" : "s"}`;
 }
 
 /** A small percentage with one decimal below 10 ("0.4%", "12%"); "0%" for nothing. */
 export function lossPct(v: number, lang: Lang): string {
   if (!Number.isFinite(v) || v <= 0) return pctText(0, lang);
-  return pctText(v < 10 ? v.toFixed(1) : v.toFixed(0), lang);
+  return pctText(num(v, v < 10 ? 1 : 0, lang), lang);
 }
 
 /** Milliseconds: one decimal below 10 ms ("3.4 ms"), whole above ("27 ms"); "—" when not known (0 or less). */
-export function ms(v: number): string {
+export function ms(v: number, lang: Lang): string {
   if (!Number.isFinite(v) || v <= 0) return "—";
-  return `${v < 10 ? v.toFixed(1) : v.toFixed(0)} ms`;
+  return `${num(v, v < 10 ? 1 : 0, lang)} ms`;
 }
 
 /** Megabits per second: "18.4 Mbps", "120 Mbps"; "—" when nothing flows. */
-export function mbps(v: number): string {
+export function mbps(v: number, lang: Lang): string {
   if (!Number.isFinite(v) || v <= 0) return "—";
-  return `${v < 100 ? v.toFixed(1) : v.toFixed(0)} Mbps`;
+  return `${num(v, v < 100 ? 1 : 0, lang)} Mbps`;
 }
 
 /** A file size: "820 B", "14.2 KB", "3.4 MB", "1.27 GB" (1024 steps; one decimal below 100, two for GB below 10). */
-export function fileSize(n: number): string {
+export function fileSize(n: number, lang: Lang): string {
   if (!Number.isFinite(n) || n <= 0) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
   let v = n;
@@ -53,15 +59,15 @@ export function fileSize(n: number): string {
   }
   if (i === 0) return `${Math.round(v)} B`;
   const digits = i >= 3 && v < 10 ? 2 : v < 100 ? 1 : 0;
-  return `${v.toFixed(digits)} ${units[i]}`;
+  return `${num(v, digits, lang)} ${units[i]}`;
 }
 
 /** A wired link's speed from Mbit/s: "2,5 Gbit/sn" (Turkish, as Windows writes it there) / "2.5 Gbit/s"; whole
  * numbers without a decimal ("1 Gbit/sn", "10 Gbit/s"). The same text as duo-core cable.rs `speed_text`. */
 export function gbitText(mbps: number, lang: Lang): string {
   const g = mbps / 1000;
-  const s = Math.abs(g - Math.round(g)) < 0.05 ? g.toFixed(0) : g.toFixed(1);
-  return lang === "tr" ? `${s.replace(".", ",")} Gbit/sn` : `${s} Gbit/s`;
+  const s = num(g, Math.abs(g - Math.round(g)) < 0.05 ? 0 : 1, lang);
+  return `${s} Gbit/${lang === "tr" ? "sn" : "s"}`;
 }
 
 /** "1920×1080"; "" while the size is not known. */

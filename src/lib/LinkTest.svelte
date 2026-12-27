@@ -9,7 +9,7 @@
    */
   import type { LinkTestResult } from "./api";
   import Icon from "./Icon.svelte";
-  import { ms, mbps, when } from "./format";
+  import { when } from "./format";
   import {
     CODEC_CHOICES,
     FEC_CHOICES,
@@ -25,7 +25,7 @@
     weakSide,
     type Quality,
   } from "./options";
-  import { loss, tr, trf, tx } from "./tr";
+  import { loss, tr, trf, tx, ms, mbps } from "./tr";
   import { store } from "./store.svelte";
   import type { Key } from "./i18n";
 

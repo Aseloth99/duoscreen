@@ -78,7 +78,7 @@ test("a failure says what went wrong and that the installed version keeps workin
   const tr = u.errorText("checksum", "tr");
   assert.match(tr, /SHA-256 uyuşmuyor/);
   assert.match(tr, /Kullandığınız sürüm çalışmaya devam ediyor/);
-  assert.match(u.errorText("checksum", "en"), /SHA-256 does not match.*keeps working/);
+  assert.match(u.errorText("checksum", "en"), /SHA-256 mismatch.*keeps working/);
   assert.match(u.errorText("http: 503", "en"), /\(503\)/);
   assert.match(u.errorText("io: Access is denied. (os error 5)", "tr"), /yerine konamadı \(Access is denied\. \(os error 5\)\)/);
   assert.match(u.errorText("not_writable: denied", "tr"), /DuoScreen\.exe'yi yazılabilir bir klasöre/);
@@ -91,13 +91,14 @@ test("a failure says what went wrong and that the installed version keeps workin
 test("sizes, speed and the progress line", () => {
   assert.equal(format.size(800, "tr"), "800 B");
   assert.equal(format.size(512 * 1024, "tr"), "512 KB");
-  assert.equal(format.size(10_916_352, "tr"), "10.4 MB");
+  assert.equal(format.size(10_916_352, "tr"), "10,4 MB");
   assert.equal(format.size(-1, "tr"), "—");
   assert.equal(format.rate(2.1 * 1024 * 1024, "en"), "2.1 MB/s");
+  assert.equal(format.rate(2.1 * 1024 * 1024, "tr"), "2,1 MB/sn");
   assert.equal(u.percent(4_412_000, 10_916_352), 40);
   assert.equal(u.percent(5, 0), null, "size not known");
   assert.equal(u.percent(11, 10), 100);
-  assert.equal(u.progressText(4_412_000, 10_916_352, 2.1 * 1024 * 1024, "tr"), "%40 · 4.2 MB / 10.4 MB · 2.1 MB/s");
+  assert.equal(u.progressText(4_412_000, 10_916_352, 2.1 * 1024 * 1024, "tr"), "%40 · 4,2 MB / 10,4 MB · 2,1 MB/sn");
   assert.equal(u.progressText(4_412_000, 10_916_352, 0, "en"), "40% · 4.2 MB / 10.4 MB");
   assert.equal(u.progressText(3 * 1024 * 1024, 0, 0, "en"), "3.0 MB");
 });

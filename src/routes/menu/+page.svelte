@@ -6,15 +6,15 @@
   import { call, onMenu } from "#lib/backend.ts";
   import type { TrayMenuState } from "#lib/api.ts";
   import { fill, t } from "#lib/i18n.ts";
-  import { applyStyle, detectSystemLang, resolveLang, resolveStyle, resolveTheme } from "#lib/prefs.ts";
+  import { applyLook, detectSystemLang, resolveAccent, resolveDesign, resolveLang, resolveTheme } from "#lib/prefs.ts";
   import { menuRows, type MenuRow } from "#lib/traymenu.ts";
 
   /**
    * The tray icon's right-click menu. Windows' own menu can't follow the app's look, so Rust shows this small
-   * transparent window at the pointer instead (`show_menu` in src-tauri/src/tray.rs), like PulseTray's. The window is
-   * made once and kept hidden; every showing brings the state of that moment (role, session, theme, language).
+   * transparent window at the pointer instead (`show_menu` in app-shell's tray.rs). The window is made once and kept
+   * hidden; every showing brings the state of that moment (offer, theme, design, colour, language and the app's own).
    */
-  const PAD = 12; // transparent frame around the card (room for its shadow); same number as MENU_PAD in tray.rs
+  const PAD = 12; // transparent frame around the card (room for its shadow); same number as MENU_PAD in app-shell's tray.rs
 
   type Item = Extract<MenuRow, { kind: "item" }>;
 
@@ -31,11 +31,8 @@
   const labelOf = (r: Item) => (r.version ? fill(t(lang, r.key), { v: r.version }) : t(lang, r.key));
 
   $effect(() => {
-    document.documentElement.dataset.theme = theme;
+    applyLook(document.documentElement, theme, resolveDesign(ms?.style), resolveAccent(ms?.accent));
     document.documentElement.lang = lang;
-  });
-  $effect(() => {
-    applyStyle(document.documentElement, resolveStyle(ms?.style));
   });
 
   /**
@@ -161,18 +158,13 @@
 />
 
 {#if ms}
-  <div class="shell" class:armed role="menu" bind:this={shell}>
+  <div class={["shell", { armed }]} role="menu" bind:this={shell}>
     {#each rows as r, i (r.kind === "sep" ? `sep${i}` : r.id)}
       {#if r.kind === "sep"}
         <div class="sep" role="separator"></div>
       {:else}
         <button
-          class="item"
-          class:danger={r.danger}
-          class:strong={r.strong}
-          class:sub={r.sub}
-          class:open={r.expanded}
-          class:toned={r.tone !== undefined}
+          class={["item", { danger: r.danger, strong: r.strong, sub: r.sub, open: r.expanded, toned: r.tone !== undefined }]}
           style={r.tone ? `--tone: var(--${r.tone})` : undefined}
           data-id={r.id}
           disabled={r.disabled}

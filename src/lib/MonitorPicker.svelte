@@ -71,6 +71,12 @@
     background: var(--bg);
     box-shadow: var(--raised-sm);
   }
+  /* on glass: tinted with the accent instead of raised */
+  :global(:root[data-style="glass"]) .opt.on {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent),
+      inset 0 0 0 999px color-mix(in srgb, var(--accent) 12%, transparent);
+  }
   .opt:hover:not(.on) {
     background: color-mix(in srgb, var(--text) 4%, transparent);
   }

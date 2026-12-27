@@ -56,7 +56,7 @@ test("outcomes read as asked: 3 dosya geldi, one name, or why it did not work", 
   assert.equal(files.outcomeTitle(bad, "tr"), "Dosyalar gönderilemedi");
   assert.equal(files.outcomeDetail(bad, "", "tr"), dict.tr.fileErrDisk);
   assert.equal(files.outcomeDetail(outcome({ ok: false, reason: "fileErrFromTheFuture" }), "", "en"), dict.en.fileErrUnknown);
-  assert.equal(files.outcomeDetail(outcome(), "D:\\İndirilenler\\DuoScreen", "tr"), "1.4 MB · D:\\İndirilenler\\DuoScreen klasörüne kaydedildi");
+  assert.equal(files.outcomeDetail(outcome(), "D:\\İndirilenler\\DuoScreen", "tr"), "1,4 MB · D:\\İndirilenler\\DuoScreen klasörüne kaydedildi");
   assert.equal(files.outcomeDetail(outcome({ incoming: false }), "D:\\x", "en"), "1.4 MB", "a send says no folder");
 });
 
@@ -64,7 +64,7 @@ test("a transfer on its way: name, the rest, bytes, percent, files and speed", (
   assert.equal(files.progressTitle(progress(), "tr"), "Tatil gönderiliyor +2 öğe daha");
   assert.equal(files.progressTitle(progress({ incoming: true, items: 1 }), "en"), "Receiving Tatil");
   assert.equal(files.progressTitle(progress({ preparing: true, items: 1 }), "tr"), "Tatil hazırlanıyor…");
-  assert.equal(files.progressDetail(progress(), "tr"), "512 MB / 1.00 GB · %50 · 148 dosyadan 61 tanesi · 48.0 MB/sn");
+  assert.equal(files.progressDetail(progress(), "tr"), "512 MB / 1,00 GB · %50 · 148 dosyadan 61 tanesi · 48,0 MB/sn");
   assert.equal(files.progressDetail(progress(), "en"), "512 MB / 1.00 GB · 50% · 61 of 148 files · 48.0 MB/s");
   assert.equal(files.progressDetail(progress({ preparing: true }), "en"), "");
   assert.equal(files.progressPct(progress({ total: 0 })), 100, "an empty file is done");
@@ -113,7 +113,7 @@ test("the setting: Dosya Aktarımı, on by default in Rust and in the mock; its 
   assert.equal(dict.tr.filesOpenFolder, "Klasörü Aç");
   for (const l of ["tr", "en"]) assert.match(dict[l].fileTransferHint, /DuoScreen/);
   assert.match(dict.tr.fileTransferHint, /asla kendiliğinden açılmaz/);
-  assert.match(read("src/lib/SettingsView.svelte"), /set\(\{ fileTransfer: !st\.fileTransfer \}\)/);
+  assert.match(read("src/lib/SettingsView.svelte"), /checked=\{st\.fileTransfer\}[^>]*onchange=\{\(fileTransfer\) => set\(\{ fileTransfer \}\)\}/);
 });
 
 test("touch and pen rows: shown on both sides while the session has them", () => {

@@ -169,7 +169,7 @@ fn current<R: Runtime>(app: &AppHandle<R>, s: &dyn Shell<R>) -> Look {
 /// At the start: makes the menu's window from tauri.conf.json, hidden. Without it the icon falls back to the native menu.
 pub fn make_menu_from<R: Runtime>(app: &AppHandle<R>, cfg: &WindowConfig) {
     MENU.made.store(true, Ordering::SeqCst);
-    settle(app, tauri::WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()));
+    settle(app, crate::window::builder(app, cfg).and_then(|b| b.build()));
 }
 
 fn settle<R: Runtime>(app: &AppHandle<R>, made: tauri::Result<WebviewWindow<R>>) {

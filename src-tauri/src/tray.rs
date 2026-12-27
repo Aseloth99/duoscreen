@@ -1,5 +1,5 @@
 //! What DuoScreen's tray icon and its menu show; the icon, the menu's window and the native fallback are app-shell's
-//! (`tray` there). The entries: "Güncelle · vX" when an update is on offer, Göster/Gizle, the role's main action (sender:
+//! (`tray` there). The entries: "Güncelle · vX" when an update is on offer, Göster/Gizle, Ayarlar, the role's main action (sender:
 //! start/stop sharing; receiver: open the picture again), the display mode, files, Tema and Çıkış.
 use app_kit::lang::t;
 use app_shell::tray::{Look, Row, first_rows};
@@ -34,6 +34,8 @@ pub struct MenuState {
     /// The settings the page dresses itself in: "system" / "dark" / "light", "neumorphic" / "glass", "auto" / "tr" / "en".
     pub theme: String,
     pub style: String,
+    /// "Renk", by its name in prefs.ts (the page shows an unknown one as its default).
+    pub accent: String,
     pub lang: String,
 }
 
@@ -61,6 +63,7 @@ pub fn menu_state(state: &Value, window_visible: bool, offer: Option<String>) ->
         offer: offer.filter(|v| !v.is_empty()),
         theme: pick(&settings["theme"], &["system", "dark", "light"], "system"),
         style: pick(&settings["style"], &["glass"], "neumorphic"),
+        accent: settings["accent"].as_str().unwrap_or("teal").to_string(),
         lang: pick(&settings["lang"], &["tr", "en"], "auto"),
         role,
     }
@@ -69,6 +72,12 @@ pub fn menu_state(state: &Value, window_visible: bool, offer: Option<String>) ->
 /// The same entries, in the same order, as the page's (src/lib/traymenu.ts).
 pub fn rows(ms: &MenuState) -> Vec<Row> {
     let mut rows = first_rows(ms.offer.as_deref(), ms.window_visible);
+    // (before a role is chosen there is only the welcome screen)
+    let chosen = ms.role != "none";
+    if chosen {
+        rows.push(Row::settings());
+        rows.push(Row::Sep);
+    }
     let keys = if ms.hotkey { HOTKEY } else { "" };
     match ms.role.as_str() {
         "sender" => {
@@ -88,9 +97,12 @@ pub fn rows(ms: &MenuState) -> Vec<Row> {
     if ms.files {
         rows.push(Row::item("files", t("Dosya Gönder…", "Send Files…")));
     }
+    if chosen {
+        rows.push(Row::Sep);
+    }
     rows.push(Row::Theme);
     rows.push(Row::Sep);
-    rows.push(Row::item("quit", t("Çıkış", "Quit")));
+    rows.push(Row::quit());
     rows
 }
 
@@ -116,7 +128,7 @@ mod tests {
         let ids = |v: &Value| -> Vec<&'static str> {
             rows(&menu_state(v, true, None)).iter().filter_map(|r| if let Row::Item { id, .. } = r { Some(*id) } else { None }).collect()
         };
-        assert_eq!(ids(&st("sender", "on", "extend")), ["hide", "share", "mode", "quit"]);
+        assert_eq!(ids(&st("sender", "on", "extend")), ["hide", "settings", "share", "mode", "quit"]);
         assert_eq!(menu_state(&st("sender", "off", "mirror"), true, None).display_mode, "mirror");
         // no driver: only mirroring, nothing to switch; a receiver never has it
         assert!(!ids(&st("sender", "none", "mirror")).contains(&"mode"));
@@ -183,6 +195,7 @@ mod tests {
                 offer: None,
                 theme: "dark".into(),
                 style: "glass".into(),
+                accent: "teal".into(),
                 lang: "tr".into(),
             }
         );
@@ -216,13 +229,13 @@ mod tests {
     #[test]
     fn the_entries_follow_role_window_and_offer() {
         let sender = menu_state(&engine("sender", "idle", json!({})), true, None);
-        assert_eq!(ids(&sender), ["hide", "share+keys", "theme", "--", "quit"]);
+        assert_eq!(ids(&sender), ["hide", "settings", "--", "share+keys", "--", "theme", "--", "quit"]);
         let hidden_window = MenuState { window_visible: false, ..sender.clone() };
         assert_eq!(ids(&hidden_window)[0], "show");
         let offered = MenuState { offer: Some("1.2.0".into()), ..sender.clone() };
-        assert_eq!(ids(&offered), ["update", "--", "hide", "share+keys", "theme", "--", "quit"]);
+        assert_eq!(ids(&offered), ["update", "--", "hide", "settings", "--", "share+keys", "--", "theme", "--", "quit"]);
         let no_key = MenuState { hotkey: false, ..sender };
-        assert_eq!(ids(&no_key)[1], "share", "no shortcut hint while Windows has not given it");
+        assert_eq!(ids(&no_key)[3], "share", "no shortcut hint while Windows has not given it");
     }
 
     #[test]
@@ -230,9 +243,9 @@ mod tests {
         let on = json!({ "session": { "files": true } });
         let tx = menu_state(&engine("sender", "streaming", on.clone()), true, None);
         assert!(tx.files);
-        assert_eq!(ids(&tx), ["hide", "share+keys", "files", "theme", "--", "quit"]);
+        assert_eq!(ids(&tx), ["hide", "settings", "--", "share+keys", "files", "--", "theme", "--", "quit"]);
         let rx = menu_state(&engine("receiver", "paused", on.clone()), true, None);
-        assert_eq!(ids(&rx), ["hide", "stream(off)+keys", "files", "theme", "--", "quit"], "also with the picture closed");
+        assert_eq!(ids(&rx), ["hide", "settings", "--", "stream(off)+keys", "files", "--", "theme", "--", "quit"], "also with the picture closed");
         // no session, or the other computer does not take files: not offered
         assert!(!menu_state(&engine("sender", "searching", on), true, None).files);
         assert!(!menu_state(&engine("sender", "streaming", json!({})), true, None).files);
@@ -242,9 +255,9 @@ mod tests {
     #[test]
     fn the_receiver_entry_is_there_but_only_usable_after_esc() {
         let showing = menu_state(&engine("receiver", "streaming", json!({})), false, None);
-        assert_eq!(ids(&showing), ["show", "stream(off)+keys", "theme", "--", "quit"]);
+        assert_eq!(ids(&showing), ["show", "settings", "--", "stream(off)+keys", "--", "theme", "--", "quit"]);
         let hidden = menu_state(&engine("receiver", "paused", json!({ "session": { "streamHidden": true } })), false, None);
-        assert_eq!(ids(&hidden)[1], "stream+keys");
+        assert_eq!(ids(&hidden)[3], "stream+keys");
     }
 
     #[test]

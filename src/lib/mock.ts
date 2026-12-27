@@ -7,8 +7,9 @@
  * `&code=shown|searching|trying|connected|failed|expired` (the code card in that state; "connected" streams over a
  * direct path).
  */
-import type { AppState, CodeLink, LinkStats, LinkTestResult, Monitor, Peer, Session, SessionRecord, Settings, TrustedDevice, UpdateStatus } from "./api";
+import type { Accent, AppState, CodeLink, LinkStats, LinkTestResult, Monitor, Peer, Session, SessionRecord, Settings, TrustedDevice, UpdateStatus } from "./api";
 import type { Backend, Command } from "./backend";
+import { ACCENTS } from "./prefs";
 import { menuStateFrom } from "./traymenu";
 
 export const SCENES = [
@@ -46,6 +47,7 @@ export function defaultSettings(): Settings {
     lang: "auto",
     theme: "system",
     style: "neumorphic",
+    accent: "teal",
     autostart: true,
     autoConnect: true,
     displayMode: "auto",
@@ -534,6 +536,8 @@ export function createMock(search: string): Backend {
   if (lang === "tr" || lang === "en") state.settings.lang = lang;
   const style = params.get("style");
   if (style === "glass" || style === "neumorphic") state.settings.style = style;
+  const accent = params.get("accent");
+  if (accent && accent in ACCENTS) state.settings.accent = accent as Accent;
   // ?vd=off|none: the virtual display is not on (sender: the helper card; a session mirrors the main screen)
   const vd = params.get("vd");
   if (vd === "off" || vd === "none") virtualOff(state, vd);
@@ -721,6 +725,10 @@ export function createMock(search: string): Backend {
       state = sceneState(role === "receiver" ? "receiver-waiting" : "sender-idle", Date.now());
       state.settings = { ...keep, role };
     },
+    reset_settings: () => {
+      const { role, deviceName, autostart, basePort, autoConnect, displayMode, captureMonitor, presentMonitor, hiddenNetworkWarnings, rendezvousUrl } = state.settings;
+      state.settings = { ...defaultSettings(), role, deviceName, autostart, basePort, autoConnect, displayMode, captureMonitor, presentMonitor, hiddenNetworkWarnings, rendezvousUrl };
+    },
     set_autostart: (a) => {
       state.settings.autostart = !!a.enabled;
       state.autostartActive = !!a.enabled;
@@ -888,7 +896,8 @@ export function createMock(search: string): Backend {
       // the tray menu (routes/menu): `?window=hidden` = the window is closed (the first entry says "Göster")
       if (cmd === "tray_menu_state") return menuStateFrom(clone(), params.get("window") !== "hidden", upd.offer?.version ?? null);
       if (["tray_menu_action", "tray_menu_size", "tray_menu_hide"].includes(cmd)) return null;
-      if (["window_minimize", "window_hide", "window_start_drag", "quit_app", "open_windows_settings", "open_received_folder", "toast_hide"].includes(cmd)) return null;
+      if (["window_minimize", "window_toggle_maximize", "window_hide", "window_start_drag", "quit_app", "open_windows_settings", "open_received_folder", "toast_hide"].includes(cmd)) return null;
+      if (cmd === "open_link") return true;
       return clone();
     },
     async onState(cb) {
@@ -898,6 +907,9 @@ export function createMock(search: string): Backend {
     async onUpdate(cb) {
       updListeners.add(cb);
       return () => updListeners.delete(cb);
+    },
+    async onOpenSettings() {
+      return () => {};
     },
     async onOpenUpdate() {
       // the mock has no tray

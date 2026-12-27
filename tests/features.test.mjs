@@ -7,10 +7,10 @@ const { dict } = await lib("i18n");
 const f = await lib("format");
 const mock = await lib("mock");
 
-test("the file transfer's cancel button says Vazgeç (the app's word), Cancel in English", () => {
-  assert.equal(dict.tr.filesCancel, "Vazgeç");
-  assert.equal(dict.en.filesCancel, "Cancel");
-  assert.equal(dict.tr.cancel, "Vazgeç", "the same word as everywhere else");
+test("the file transfer's cancel button says İptal (the family's word), Cancel in English", () => {
+  assert.equal(dict.tr.cancel, "İptal");
+  assert.equal(dict.en.cancel, "Cancel");
+  assert.match(read("src/lib/FilesCard.svelte"), /tr\("cancel"\)/, "the same word as everywhere else");
 });
 
 test("Sesi Diğer Bilgisayarda Çal: off by default everywhere, and the hint says this PC's speakers keep playing", () => {
@@ -23,7 +23,7 @@ test("Sesi Diğer Bilgisayarda Çal: off by default everywhere, and the hint say
   assert.match(dict.en.audioToPeerHint, /own speakers keep playing/);
   // a sender's setting; both status cards show the sound while the session has it
   const settings = read("src/lib/SettingsView.svelte");
-  assert.match(settings, /set\(\{ audioToPeer: !st\.audioToPeer \}\)/);
+  assert.match(settings, /checked=\{st\.audioToPeer\}[^>]*onchange=\{\(audioToPeer\) => set\(\{ audioToPeer \}\)\}/);
   const card = read("src/lib/StatusCard.svelte");
   assert.match(card, /s\.audio && live/);
   assert.deepEqual([dict.tr.audioRow, dict.en.audioRow], ["Ses", "Sound"]);

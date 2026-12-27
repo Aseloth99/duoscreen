@@ -3,14 +3,15 @@
  *
  * The same entries, in the same order, as the native menu DuoScreen had and still falls back to (src-tauri/src/tray.rs
  * `rows`), in the family's skeleton (PulseTray's menu):
- *   [Güncelle · vX  ·  --]  ·  Göster / Gizle  ·  [Paylaşımı Başlat / Durdur  ·  [Ana Ekranı Yansıt / Ekranı Genişlet]
- *   | Görüntüyü Yeniden Aç]  ·  [Dosya Gönder…]  ·  Tema ▸  ·  --  ·  Çıkış
+ *   [Güncelle · vX  ·  --]  ·  Göster / Gizle  ·  Ayarlar  ·  --  ·  [Paylaşımı Başlat / Durdur  ·  [Ana Ekranı Yansıt /
+ *   Ekranı Genişlet] | Görüntüyü Yeniden Aç]  ·  [Dosya Gönder…]  ·  --  ·  Tema ▸  ·  --  ·  Çıkış
+ * (Before a role is chosen there is only the welcome screen: no Ayarlar and no session entry.)
  * ("Dosya Gönder…" while the running session moves files: a tray icon is no drop target, so the files are chosen.)
  * The theme list (Sistem, Koyu, Açık) opens in place: this menu is a small page of its own, not a native menu with
  * sub-menus.
  */
 import type { AppState, TrayMenuState } from "./api";
-import { firstRows, quitRow, type Row, SEP, themeRows } from "./menurows";
+import { firstRows, quitRow, type Row, SEP, settingsRow, themeRows } from "./menurows";
 import { sessionActive } from "./options";
 
 /** The global shortcut, shown next to what it does (tray.rs HOTKEY). */
@@ -20,6 +21,7 @@ export type MenuRow = Row<"share" | "mode" | "stream" | "files">;
 
 export function menuRows(s: TrayMenuState, themeOpen: boolean): MenuRow[] {
   const rows: MenuRow[] = firstRows(s);
+  if (s.role !== "none") rows.push(settingsRow("menuSettings"), SEP);
   const keys = s.hotkey ? HOTKEY : undefined;
   if (s.role === "sender") {
     rows.push(
@@ -34,6 +36,7 @@ export function menuRows(s: TrayMenuState, themeOpen: boolean): MenuRow[] {
     rows.push({ kind: "item", id: "stream", icon: "expand", key: "reopenStream", keys, tone: "accent", disabled: !s.streamHidden });
   }
   if (s.files) rows.push({ kind: "item", id: "files", icon: "send", key: "menuFiles", tone: "accent-2" });
+  if (s.role !== "none") rows.push(SEP);
   rows.push(...themeRows(s.theme, themeOpen), SEP, quitRow);
   return rows;
 }
@@ -56,6 +59,7 @@ export function menuStateFrom(app: AppState, windowVisible: boolean, offer: stri
     offer: offer || null,
     theme: app.settings.theme,
     style: app.settings.style === "glass" ? "glass" : "neumorphic",
+    accent: app.settings.accent,
     lang: app.settings.lang,
   };
 }

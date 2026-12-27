@@ -2,8 +2,7 @@
   /** Link quality: a four-bar signal indicator with the grade in words, the numbers behind it and the last minute. */
   import type { LinkStats, Session } from "./api";
   import { GRADE_BARS, gradeKey, gradeTone, jitterTone, lossTone, rttTone } from "./link";
-  import { ms, mbps } from "./format";
-  import { tr, loss, pc } from "./tr";
+  import { tr, loss, pc, ms, mbps } from "./tr";
   import { tip } from "./tip.svelte";
   import Spark from "./Spark.svelte";
   import DelayBar from "./DelayBar.svelte";
@@ -33,19 +32,19 @@
 
   {#if live}
     <div class="nums">
-      <div class="num" use:tip={tr("rttTip")}>
+      <div class="num" {@attach tip(() => tr("rttTip"))}>
         <span class="lab">{tr("rtt")}</span>
         <b class="tone-{rttTone(link.rttMs)}">{ms(link.rttMs)}</b>
       </div>
-      <div class="num" use:tip={tr("jitterTip")}>
+      <div class="num" {@attach tip(() => tr("jitterTip"))}>
         <span class="lab">{tr("jitter")}</span>
         <b class="tone-{jitterTone(link.jitterMs)}">{ms(link.jitterMs)}</b>
       </div>
-      <div class="num" use:tip={tr("lossTip")}>
+      <div class="num" {@attach tip(() => tr("lossTip"))}>
         <span class="lab">{tr("loss")}</span>
         <b class="tone-{lossTone(link.lossPct)}">{loss(link.lossPct)}</b>
       </div>
-      <div class="num" use:tip={tr("bitrateTip")}>
+      <div class="num" {@attach tip(() => tr("bitrateTip"))}>
         <span class="lab">{tr("bitrate")}</span>
         <b>{mbps(link.bitrateMbps)}</b>
         {#if link.targetMbps > 0}<small>{tr("target")} {link.targetMbps.toFixed(0)}</small>{/if}
@@ -55,7 +54,7 @@
         <b>{link.fps > 0 ? `${link.fps.toFixed(0)} fps` : "—"}</b>
         {#if link.targetFps > 0 && link.targetFps !== Math.round(link.fps)}<small>{tr("target")} {link.targetFps}</small>{/if}
       </div>
-      <div class="num" use:tip={tr("latencyTip")}>
+      <div class="num" {@attach tip(() => tr("latencyTip"))}>
         <span class="lab">{tr("latency")}</span>
         <b>{ms(link.latencyMs)}</b>
       </div>
@@ -70,7 +69,7 @@
       <span>{tr("recovered")} <b>{link.recovered}</b></span>
       <span>{tr("retransmits")} <b>{link.retransmits}</b></span>
       <span>{tr("keyframes")} <b>{link.keyframes}</b></span>
-      {#if link.lateMinute > 0}<span class:tone-warn={link.lateMinute >= 3} use:tip={tr("lateTip")}>{tr("late")} <b>{link.lateMinute}</b></span>{/if}
+      {#if link.lateMinute > 0}<span class:tone-warn={link.lateMinute >= 3} {@attach tip(() => tr("lateTip"))}>{tr("late")} <b>{link.lateMinute}</b></span>{/if}
       {#if link.residualLossPct > 0}<span class="tone-warn">{tr("residualLoss")} <b>{loss(link.residualLossPct)}</b></span>{/if}
     </div>
   {:else}

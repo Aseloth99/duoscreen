@@ -25,7 +25,7 @@ export function outcomeTitle(o: FileOutcome, lang: Lang): string {
 /** The line under it: why it did not work, or the size (and where it was saved, for files that came in). */
 export function outcomeDetail(o: FileOutcome, folder: string, lang: Lang): string {
   if (!o.ok) return o.reason && isKey(o.reason) ? t(lang, o.reason) : t(lang, "fileErrUnknown");
-  const size = bytes(o.bytes);
+  const size = bytes(o.bytes, lang);
   return o.incoming && folder ? `${size} · ${fill(t(lang, "filesSavedIn"), { folder })}` : size;
 }
 
@@ -38,9 +38,9 @@ export function progressTitle(p: FileProgress, lang: Lang): string {
 
 export function progressDetail(p: FileProgress, lang: Lang): string {
   if (p.preparing) return "";
-  const parts = [`${bytes(p.bytes)} / ${bytes(p.total)}`, pctText(progressPct(p), lang)];
+  const parts = [`${bytes(p.bytes, lang)} / ${bytes(p.total, lang)}`, pctText(progressPct(p), lang)];
   if (p.files > 1) parts.push(fill(t(lang, "filesCount"), { done: p.doneFiles, n: p.files }));
-  if (p.rate > 0) parts.push(fill(t(lang, "filesRate"), { rate: bytes(p.rate) }));
+  if (p.rate > 0) parts.push(fill(t(lang, "filesRate"), { rate: bytes(p.rate, lang) }));
   return parts.join(" · ");
 }
 

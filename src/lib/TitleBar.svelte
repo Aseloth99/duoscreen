@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * The frameless window's own title bar: drag area, the pending-update indicator, theme button, Settings / Back,
-   * minimize, hide to tray. The indicator ("↑ Güncelle · vX", or "Güncelleme Bekliyor · vX" while a sharing session
+   * minimize, maximize, hide to tray. The indicator ("↑ Güncelle · vX", or "Güncelleme Bekliyor · vX" while a sharing session
    * holds a downloaded update back) opens Settings > Updates; nothing is installed by the click itself.
    * On the extra display, while its full-screen picture is closed (Esc) and the user is elsewhere than the main page
    * (Settings, the wizard), "Görüntüyü Yeniden Aç" sits here too: the picture comes back only when asked for.
@@ -19,8 +19,12 @@
 
   /** A press on the empty part of the bar moves the window (the backend starts the OS move loop). */
   function drag(e: MouseEvent) {
-    if (e.button !== 0 || (e.target as HTMLElement).closest("button, input")) return;
+    if (e.button !== 0 || e.detail > 1 || (e.target as HTMLElement).closest("button, input")) return;
     void store.win("window_start_drag");
+  }
+  function maximize(e: MouseEvent) {
+    if ((e.target as HTMLElement).closest("button, input")) return;
+    void store.win("window_toggle_maximize");
   }
   function flipTheme() {
     store.update({ theme: toggledTheme(store.theme) });
@@ -36,9 +40,9 @@
   }
 </script>
 
-<header class="bar" onmousedown={drag} role="presentation">
+<header class="bar" onmousedown={drag} ondblclick={maximize} role="presentation">
   {#if onBack}
-    <button class="icon-btn" use:tip={tr("back")} aria-label={tr("back")} onclick={onBack}>
+    <button class="icon-btn" {@attach tip(() => tr("back"))} aria-label={tr("back")} onclick={onBack}>
       <Icon name="back" />
     </button>
     <h1 class="title">{title}</h1>
@@ -50,31 +54,34 @@
   {/if}
   <div class="spacer"></div>
   {#if reopen}
-    <button class="pill" use:tip={tr("hiddenHint")} onclick={() => store.run("show_stream")}>
+    <button class="pill" {@attach tip(() => tr("hiddenHint"))} onclick={() => store.run("show_stream")}>
       <Icon name="expand" size={14} />
       <span>{tr("reopenStream")}</span>
     </button>
   {/if}
   {#if pill}
     {@const waiting = pill.key === "updatePendingPill"}
-    <button class="pill" class:waiting use:tip={waiting ? tr("updatePendingTip") : tr("updateTip")} onclick={openUpdate}>
+    <button class="pill" class:waiting {@attach tip(() => waiting ? tr("updatePendingTip") : tr("updateTip"))} onclick={openUpdate}>
       <Icon name={waiting ? "clock" : "download"} size={14} />
       <span>{trf(pill.key, { v: pill.version })}</span>
     </button>
   {/if}
-  <button class="icon-btn" use:tip={tr("themeToggle")} aria-label={tr("themeToggle")} onclick={flipTheme}>
+  <button class="icon-btn" {@attach tip(() => tr("themeToggle"))} aria-label={tr("themeToggle")} onclick={flipTheme}>
     <Icon name={store.theme === "dark" ? "sun" : "moon"} />
   </button>
   {#if !onBack && showSettings}
-    <button class="icon-btn" use:tip={tr("settings")} aria-label={tr("settings")} onclick={() => (store.view = "settings")}>
+    <button class="icon-btn" {@attach tip(() => tr("settings"))} aria-label={tr("settings")} onclick={() => (store.view = "settings")}>
       <Icon name="gear" />
     </button>
   {/if}
   <div class="win">
-    <button class="win-btn" use:tip={tr("minimize")} aria-label={tr("minimize")} onclick={() => store.win("window_minimize")}>
+    <button class="win-btn" {@attach tip(() => tr("minimize"))} aria-label={tr("minimize")} onclick={() => store.win("window_minimize")}>
       <Icon name="minus" size={15} />
     </button>
-    <button class="win-btn close" use:tip={tr("hideToTray")} aria-label={tr("hideToTray")} onclick={() => store.win("window_hide")}>
+    <button class="win-btn" {@attach tip(() => tr("maximize"))} aria-label={tr("maximize")} onclick={() => store.win("window_toggle_maximize")}>
+      <Icon name="square" size={13} />
+    </button>
+    <button class="win-btn close" {@attach tip(() => tr("hideToTray"))} aria-label={tr("hideToTray")} onclick={() => store.win("window_hide")}>
       <Icon name="x" size={15} />
     </button>
   </div>
@@ -119,6 +126,10 @@
     bottom: 0;
     background: var(--bg);
     box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+  /* on glass the front screen needs a solid fill to cover the back one */
+  :global(:root[data-style="glass"]) .logo i:last-child {
+    background: var(--g-base);
   }
   h1 {
     font-size: 15px;

@@ -1931,7 +1931,7 @@ mod tests {
         let mut keys: Vec<&str> = st["settings"].as_object().unwrap().keys().map(|k| k.as_str()).collect();
         keys.sort();
         let mut want = vec![
-            "role", "deviceName", "lang", "theme", "style", "autostart", "autoConnect", "displayMode", "captureMonitor", "presentMonitor",
+            "role", "deviceName", "lang", "theme", "style", "accent", "autostart", "autoConnect", "displayMode", "captureMonitor", "presentMonitor",
             "maxWidth", "maxHeight", "maxFps", "maxBitrateMbps", "codec", "fec", "basePort", "highPriority", "allowTearing",
             "softwareDecode", "allowInput", "batterySaver", "adaptiveResolution", "hotkey", "clipboard", "fileTransfer", "autoCheckUpdates",
             "autoInstallUpdates", "hiddenNetworkWarnings", "audioToPeer", "presentationMode", "rendezvousUrl", "screenSize",

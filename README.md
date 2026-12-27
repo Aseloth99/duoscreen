@@ -36,7 +36,7 @@ The picture never goes through the web view or any server: it is a native Direct
 - **Sound on the other PC**, **shared clipboard** (plain text) and **file transfer** (drag files onto the window; they land in `Downloads\DuoScreen` and are never opened).
 - **Connection test** with a plain-language verdict and a recommended quality preset, an **F2 overlay** on the receiver (codec, fps, latency, bitrate, loss), **session history**, **Wake-on-LAN** for a sleeping receiver and a **diagnostics zip**.
 - **Battery saver:** on battery the picture is held at 30 fps with a lower bitrate; **wired mode** is shown when both sides are on gigabit Ethernet.
-- **Presentation mode** (DuoScreen's own notices wait while a session runs), a **setup wizard**, the **Ctrl+Alt+D** shortcut, a themed tray menu, light / dark / system theme, Neumorphic or Glassmorphic style, English and Turkish.
+- **Presentation mode** (DuoScreen's own notices wait while a session runs), a **setup wizard**, the **Ctrl+Alt+D** shortcut, a themed tray menu, light / dark / system theme, Neumorphic or Glass design in ten colours, English and Turkish.
 - **Self-updating:** a check shortly after start-up and every 4 hours, SHA-256 verification, and an install that never interrupts a running session; a new version that keeps failing at start-up is rolled back.
 
 ## Requirements
@@ -79,7 +79,7 @@ When Windows asks about the firewall, allow DuoScreen on **private networks**. I
 | 39501/TCP | control channel (encrypted) | receiver |
 | 39502/UDP | picture, cursor, measurements, feedback (encrypted) | receiver |
 
-The base port can be changed in Settings > Advanced (it must be the same on both PCs). The sender starts the connection, so the firewall permission matters on the receiver.
+The base port can be changed in Settings > Network (it must be the same on both PCs). The sender starts the connection, so the firewall permission matters on the receiver.
 
 What leaves your network:
 

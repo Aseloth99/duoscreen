@@ -30,18 +30,20 @@ test("percent sign goes first in Turkish; loss keeps one decimal below 10", () =
   assert.equal(f.pctText(5, "en"), "5%");
   assert.equal(f.lossPct(0, "tr"), "%0");
   assert.equal(f.lossPct(0.06, "en"), "0.1%");
-  assert.equal(f.lossPct(4.64, "tr"), "%4.6");
+  assert.equal(f.lossPct(4.64, "tr"), "%4,6");
   assert.equal(f.lossPct(12.4, "en"), "12%");
   assert.equal(f.lossPct(Number.NaN, "en"), "0%");
 });
 
 test("ms / Mbps / resolution", () => {
-  assert.equal(f.ms(0), "—");
-  assert.equal(f.ms(2.44), "2.4 ms");
-  assert.equal(f.ms(27.6), "28 ms");
-  assert.equal(f.mbps(-1), "—");
-  assert.equal(f.mbps(18.64), "18.6 Mbps");
-  assert.equal(f.mbps(120.2), "120 Mbps");
+  assert.equal(f.ms(0, "tr"), "—");
+  assert.equal(f.ms(2.44, "tr"), "2,4 ms");
+  assert.equal(f.ms(2.44, "en"), "2.4 ms");
+  assert.equal(f.ms(27.6, "tr"), "28 ms");
+  assert.equal(f.mbps(-1, "tr"), "—");
+  assert.equal(f.mbps(18.64, "tr"), "18,6 Mbps");
+  assert.equal(f.mbps(18.64, "en"), "18.6 Mbps");
+  assert.equal(f.mbps(120.2, "tr"), "120 Mbps");
   assert.equal(f.resolution(1920, 1080), "1920×1080");
   assert.equal(f.resolution(0, 0), "");
 });

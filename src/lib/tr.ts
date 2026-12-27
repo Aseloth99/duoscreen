@@ -1,5 +1,5 @@
 import { t, fill, isKey, type Key } from "./i18n";
-import { lossPct, pctText } from "./format";
+import * as F from "./format";
 import { store } from "./store.svelte";
 
 /** Translate in the language shown now (reactive inside components). */
@@ -12,5 +12,8 @@ export const trf = (key: Key, vars: Record<string, string | number>): string => 
 export const tx = (keyOrText: string): string => (keyOrText && isKey(keyOrText) ? t(store.lang, keyOrText) : keyOrText);
 
 /** Percent with the language's sign position. */
-export const pc = (v: number | string): string => pctText(v, store.lang);
-export const loss = (v: number): string => lossPct(v, store.lang);
+export const pc = (v: number | string): string => F.pctText(v, store.lang);
+export const loss = (v: number): string => F.lossPct(v, store.lang);
+/** format.ts's numbers in the language shown now ("3,4 ms" / "3.4 ms"). */
+export const ms = (v: number): string => F.ms(v, store.lang);
+export const mbps = (v: number): string => F.mbps(v, store.lang);

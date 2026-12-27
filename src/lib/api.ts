@@ -20,6 +20,10 @@
  *                                                     shown while no session runs is cleared
  *   show_stream()                        -> AppState   receiver: open the full-screen picture again after Esc
  *   set_autostart({ enabled })           -> AppState   "Açılışta Başlat" (HKCU Run value)
+ *   reset_settings()                     -> AppState   "Varsayılanlara Sıfırla": every setting as on the first day but the
+ *                                                     role, the name, the port, the screen, connecting and "Açılışta Başlat";
+ *                                                     paired computers stay
+ *   open_link({ url })                   -> boolean    the app's own website, in the browser (nothing else is opened)
  *   send_files({ paths })                -> AppState   "Dosya Aktarımı": files and folders to the other computer over
  *                                                     the running session (the window's drop zone is handled in Rust);
  *                                                     refused = files.last with ok false and the reason key
@@ -29,7 +33,7 @@
  *   open_received_folder()               -> null       "Klasörü Aç": Downloads\DuoScreen in Explorer (nothing in it
  *                                                     is ever opened by DuoScreen)
  *   toast_hide()                         -> null       the file notice window closes itself (ignored elsewhere)
- *   window_minimize() / window_hide() / window_start_drag() / quit_app()   -> null
+ *   window_minimize() / window_toggle_maximize() / window_hide() / window_start_drag() / quit_app()   -> null
  *   open_windows_settings({ page })      -> null       "display" (ms-settings:display), "quiet" (ms-settings:quiethours,
  *                                                     Focus Assist / "Rahatsız Etme"), "network" or "vdd" (the virtual
  *                                                     display driver's official releases page, "Sürücüyü Kur");
@@ -65,7 +69,8 @@
  *   decline_update()                     -> boolean    "Daha Sonra": this version is not installed by itself
  *   tray_menu_state()                    -> TrayMenuState | null   the tray menu window: what it shows now
  *   tray_menu_action({ id })             -> null       the tray menu window: an entry was chosen ("update", "show",
- *                                                     "hide", "share", "stream", "files", "theme:<mode>", "quit"); the
+ *                                                     "hide", "settings", "share", "mode", "stream", "files", "theme:<mode>",
+ *                                                     "quit"); the
  *                                                     menu closes first. Ignored from any other window
  *   tray_menu_size({ width, height })    -> null       the tray menu window: its card's size (CSS px, frame included)
  *   tray_menu_hide()                     -> null       the tray menu window: Esc / a click beside the card
@@ -73,6 +78,7 @@
  *   "duo://state"  payload AppState: on every change and once a second while the window is visible.
  *   "duo://update"  payload UpdateStatus: whenever it changed (offer, phase, progress, what the install waits for).
  *   "duo://open-update"  no payload: the tray's "Güncelle · vX" was chosen (open Settings > Updates).
+ *   "duo://open-settings"  no payload: the tray's "Ayarlar" was chosen.
  *   "duo://menu-state"  payload TrayMenuState: to the tray menu window whenever it changed (also while hidden).
  *   "duo://menu-shown"  payload TrayMenuState: to the tray menu window as it is being shown (start fresh).
  *   "duo://toast"  no payload: to the file notice window: a newer outcome is in the state (read it again).
@@ -83,7 +89,9 @@ export type ThemeMode = "system" | "dark" | "light";
 export type DisplayMode = "auto" | "extend" | "mirror";
 export type LangPref = "auto" | "tr" | "en";
 /** "Tasarım": the soft embossed "Neumorfik" look (default) or frosted "Cam" (glass) panels; any theme works with either. */
-export type StyleMode = "neumorphic" | "glass";
+export type Design = "neumorphic" | "glass";
+/** "Renk": the family's ten colours (prefs.ts ACCENTS). */
+export type Accent = "cyan" | "blue" | "teal" | "indigo" | "violet" | "rose" | "orange" | "red" | "green" | "yellow";
 /** "auto" = H.264 4:2:0 (every PC decodes it); "sharp" = "Keskin Yazı", HEVC 4:4:4 when both PCs support it. */
 /** What the tray's menu window shows (src-tauri/src/tray.rs `MenuState`; drawn by src/lib/traymenu.ts). */
 export interface TrayMenuState {
@@ -104,7 +112,8 @@ export interface TrayMenuState {
   /** The version of the update on offer, or null. */
   offer: string | null;
   theme: ThemeMode;
-  style: StyleMode;
+  style: Design;
+  accent: Accent;
   lang: LangPref;
 }
 
@@ -139,8 +148,10 @@ export interface Settings {
   deviceName: string;
   lang: LangPref;
   theme: ThemeMode;
-  /** Default "neumorphic"; a value this UI does not know is shown as "neumorphic" too (prefs.ts resolveStyle). */
-  style: StyleMode;
+  /** Default "neumorphic"; a value this UI does not know is shown as "neumorphic" too (prefs.ts resolveDesign). */
+  style: Design;
+  /** "Renk". Default "teal". */
+  accent: Accent;
   /** "Açılışta Başlat". Default ON once a role is picked. */
   autostart: boolean;
   /** Sender: share to the paired receiver as soon as it is found (and again after a drop). Default true. */

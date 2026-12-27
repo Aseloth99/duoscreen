@@ -36,7 +36,7 @@ Görüntü ne web görünümünden ne de bir sunucudan geçer: doğrudan Direct3
 - **Sesi diğer bilgisayarda çalma**, **pano paylaşımı** (düz yazı) ve **dosya aktarımı** (dosyaları pencereye sürükleyin; `İndirilenler\DuoScreen` klasörüne gelir ve hiçbir zaman açılmaz).
 - Sade bir sonuç cümlesi ve önerilen kalite ön ayarıyla **bağlantı testi**, alıcıda **F2 katmanı** (kodek, fps, gecikme, bit hızı, kayıp), **Son Oturumlar**, uyuyan alıcı için **Wake-on-LAN** ve **tanı dosyası** (zip).
 - **Pilde tasarruf:** pille çalışırken görüntü 30 fps'de, daha düşük bit hızıyla tutulur; iki taraf da gigabit Ethernet'teyse **kablolu bağlantı** gösterilir.
-- **Sunum Modu** (oturum sürerken DuoScreen'in kendi bildirimleri bekler), **kurulum sihirbazı**, **Ctrl+Alt+D** kısayolu, temaya uyan tepsi menüsü, açık / koyu / sistem teması, Neumorfik ya da Cam tasarım, Türkçe ve İngilizce.
+- **Sunum Modu** (oturum sürerken DuoScreen'in kendi bildirimleri bekler), **kurulum sihirbazı**, **Ctrl+Alt+D** kısayolu, temaya uyan tepsi menüsü, açık / koyu / sistem teması, on renkte Neumorfik ya da Cam tasarım, Türkçe ve İngilizce.
 - **Kendini güncelleme:** açılıştan kısa süre sonra ve 4 saatte bir denetleme, SHA-256 doğrulaması ve süren bir oturumu asla kesmeyen kurulum; açılışta sürekli hata veren yeni sürüm geri alınır.
 
 ## Gereksinimler
@@ -79,7 +79,7 @@ Windows güvenlik duvarı sorduğunda DuoScreen'e **özel ağlarda** izin verin.
 | 39501/TCP | denetim kanalı (şifreli) | alıcı |
 | 39502/UDP | görüntü, imleç, ölçümler, geri bildirim (şifreli) | alıcı |
 
-Port tabanı Ayarlar > Gelişmiş'te değiştirilebilir (iki bilgisayarda aynı olmalı). Bağlantıyı gönderici başlatır; bu yüzden güvenlik duvarı izni alıcıda önemlidir.
+Port tabanı Ayarlar > Ağ'da değiştirilebilir (iki bilgisayarda aynı olmalı). Bağlantıyı gönderici başlatır; bu yüzden güvenlik duvarı izni alıcıda önemlidir.
 
 Ağınızın dışına çıkanlar:
 

@@ -7,7 +7,7 @@
   import type { AppState } from "#lib/api.ts";
   import { t } from "#lib/i18n.ts";
   import { outcomeDetail, outcomeTitle } from "#lib/files.ts";
-  import { applyStyle, detectSystemLang, resolveLang, resolveStyle, resolveTheme } from "#lib/prefs.ts";
+  import { applyLook, detectSystemLang, resolveAccent, resolveDesign, resolveLang, resolveTheme } from "#lib/prefs.ts";
 
   /**
    * "Dosya Aktarımı"'s notice ("3 dosya geldi — Klasörü Aç"): a small window of its own at the bottom right
@@ -24,11 +24,8 @@
   const o = $derived(app?.files.last ?? null);
 
   $effect(() => {
-    document.documentElement.dataset.theme = theme;
+    applyLook(document.documentElement, theme, resolveDesign(app?.settings.style), resolveAccent(app?.settings.accent));
     document.documentElement.lang = lang;
-  });
-  $effect(() => {
-    applyStyle(document.documentElement, resolveStyle(app?.settings.style));
   });
 
   let timer: ReturnType<typeof setTimeout> | null = null;

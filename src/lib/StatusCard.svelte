@@ -65,7 +65,7 @@
         <b>{tr("errTitle")}</b>
         <span>{tx(s.error || "errUnknown")}</span>
         {#if s.errorDetail}
-          <button class="link-btn" onclick={() => (showDetail = !showDetail)} use:tip={s.errorDetail}>
+          <button class="link-btn" onclick={() => (showDetail = !showDetail)} {@attach tip(() => s.errorDetail)}>
             {tr("errDetail")}
             <Icon name={showDetail ? "up" : "down"} size={12} />
           </button>
@@ -89,7 +89,7 @@
         <dd>
           {#if s.sourceVirtual}
             <span class="peer">{s.sourceWidth > 0 ? trf("extendScreen", { w: s.sourceWidth, h: s.sourceHeight }) : tr("extendScreenNoSize")}</span>
-            {#if app.extend?.attachedByApp}<span class="muted addr" use:tip={tr("extendAttachedNote")}>{s.sourceName}</span>{/if}
+            {#if app.extend?.attachedByApp}<span class="muted addr" {@attach tip(() => tr("extendAttachedNote"))}>{s.sourceName}</span>{/if}
           {:else}
             <span class="peer">{trf("mirroredScreen", { name: s.sourceName })}</span>
           {/if}
@@ -102,14 +102,14 @@
       {#if s.path && live}
         <dt>{tr("pathRow")}</dt>
         {#if s.path === "codeDirect"}
-          <dd use:tip={tr("pathDirectTip")}>{tr(PATH_KEY[s.path])}</dd>
+          <dd {@attach tip(() => tr("pathDirectTip"))}>{tr(PATH_KEY[s.path])}</dd>
         {:else}
           <dd>{tr(PATH_KEY[s.path])}</dd>
         {/if}
       {/if}
       {#if s.cableMbps > 0 && live}
         <dt>{tr("cableRow")}</dt>
-        <dd class="tone-ok" use:tip={tr("cableTip")}>{trf("cableOn", { speed: gbitText(s.cableMbps, store.lang) })}</dd>
+        <dd class="tone-ok" {@attach tip(() => tr("cableTip"))}>{trf("cableOn", { speed: gbitText(s.cableMbps, store.lang) })}</dd>
       {/if}
       {#if s.audio && live}
         <dt>{tr("audioRow")}</dt>
@@ -155,7 +155,7 @@
       {#if s.width > 0}
         <dt>{tr("resolution")}</dt>
         {#if reduced}
-          <dd class="tone-warn" use:tip={trf("resolutionReducedTip", { now: resolution(s.reducedWidth, s.reducedHeight), full: resolution(s.width, s.height) })}>
+          <dd class="tone-warn" {@attach tip(() => trf("resolutionReducedTip", { now: resolution(s.reducedWidth, s.reducedHeight), full: resolution(s.width, s.height) }))}>
             {trf("resolutionReduced", { p: Math.min(s.reducedWidth, s.reducedHeight) })}{fps ? ` · ${fps} fps` : ""}
           </dd>
         {:else}

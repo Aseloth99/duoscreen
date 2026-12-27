@@ -40,7 +40,7 @@
         <span class="hint nums">{progressDetail(a, store.lang)}</span>
         <button class="btn sm" onclick={() => store.run("cancel_transfer")}>
           <Icon name="x" size={13} />
-          {tr("filesCancel")}
+          {tr("cancel")}
         </button>
       </div>
     </div>

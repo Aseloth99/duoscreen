@@ -101,7 +101,7 @@
       {/if}
       <button class="btn sm" onclick={() => act("code_cancel")} disabled={busy}>
         <Icon name="x" size={13} />
-        {tr("codeCancel")}
+        {tr("cancel")}
       </button>
     </div>
   {:else}

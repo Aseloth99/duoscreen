@@ -110,7 +110,7 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, view: &serde_json::Value) {
             if app2.get_webview_window(TOAST_LABEL).is_some() {
                 return;
             }
-            let Ok(w) = tauri::WebviewWindowBuilder::from_config(&app2, &cfg).and_then(|b| b.build()) else { return };
+            let Ok(w) = crate::window::builder(&app2, &cfg).and_then(|b| b.build()) else { return };
             place(&w, TOAST_H);
             show_quietly(&w);
         });

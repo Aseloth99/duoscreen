@@ -71,6 +71,7 @@ impl Shell for AppState {
                     crate::window::hide(&w);
                 }
             }
+            "settings" => crate::window::open_settings(app),
             "update" => crate::window::open_update(app),
             "quit" => crate::quit(app),
             "stream" => {

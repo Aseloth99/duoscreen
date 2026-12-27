@@ -5,14 +5,14 @@
  * states that arrive do not overwrite them (every other field follows the backend at once, e.g. "Açılışta Başlat"
  * switched while a theme change waits to be saved).
  */
-import type { AppState, Settings, StyleMode } from "./api";
+import type { Accent, AppState, Design, Settings } from "./api";
 import type { Lang } from "./i18n";
 import { call, onState, type Command } from "./backend";
-import { detectSystemLang, resolveLang, resolveStyle, resolveTheme } from "./prefs";
+import { detectSystemLang, resolveAccent, resolveDesign, resolveLang, resolveTheme } from "./prefs";
 
 export type View = "main" | "settings";
-export type Section = "general" | "display" | "network" | "advanced" | "update";
-export const SECTIONS: readonly Section[] = ["general", "display", "network", "advanced", "update"];
+export type Section = "general" | "display" | "network" | "advanced" | "update" | "about";
+export const SECTIONS: readonly Section[] = ["general", "display", "network", "advanced", "update", "about"];
 
 const SAVE_DELAY_MS = 350;
 
@@ -33,7 +33,8 @@ class Store {
 
   lang = $derived<Lang>(resolveLang(this.settings?.lang ?? "auto", this.systemLang));
   theme = $derived<"dark" | "light">(resolveTheme(this.settings?.theme ?? "system", this.systemDark));
-  style = $derived<StyleMode>(resolveStyle(this.settings?.style));
+  design = $derived<Design>(resolveDesign(this.settings?.style));
+  accent = $derived<Accent>(resolveAccent(this.settings?.accent));
 
   #saveTimer: ReturnType<typeof setTimeout> | null = null;
   /** Changed, not sent yet. */
@@ -105,7 +106,7 @@ class Store {
   }
 
   /** Window commands answer with nothing. */
-  async win(cmd: "window_minimize" | "window_hide" | "window_start_drag" | "quit_app"): Promise<void> {
+  async win(cmd: "window_minimize" | "window_toggle_maximize" | "window_hide" | "window_start_drag" | "quit_app"): Promise<void> {
     try {
       await call(cmd);
     } catch {

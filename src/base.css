@@ -1,0 +1,457 @@
+/*
+ * The look every app starts from (app.css imports it first and adds its own): the family's neutral grey neumorphic
+ * tokens and controls. The accent is the user's colour (Settings > General > Renk): prefs.ts applyLook puts its four
+ * shades on <html> (inline, so they win over both designs); the values below are for the first frame.
+ */
+:root {
+  --bg: #e0e0e0;
+  --hi: #ffffff;
+  --lo: #bdbdbd;
+  --text: #1a1a1a;
+  --muted: #595959;
+  --accent: #00acc1;
+  --accent-fill: #00acc1;
+  --accent-2: #4f86f7;
+  --ok: #3cc06a;
+  --warn: #f2994a;
+  --bad: #e5534b;
+  /* Colours for TEXT (the plain accents are for graphics; as text they are too light on the light theme). */
+  --accent-text: #00616a;
+  --ok-text: #136430;
+  --warn-text: #8a4509;
+  --bad-text: #a8271f;
+  --on-accent: #141414;
+  /* The colours of the icons in menus and on the settings' pages (hues.ts says which icon has which). */
+  --hue-blue: #1f5fc4;
+  --hue-teal: #00707b;
+  --hue-green: #1c7a41;
+  --hue-yellow: #8a6200;
+  --hue-orange: #b04a00;
+  --hue-red: #b8302a;
+  --hue-violet: #6b3fc4;
+  --hue-pink: #b02a78;
+
+  --raised: 6px 6px 14px var(--lo), -6px -6px 14px var(--hi);
+  --raised-sm: 3px 3px 7px var(--lo), -3px -3px 7px var(--hi);
+  --inset: inset 4px 4px 8px var(--lo), inset -4px -4px 8px var(--hi);
+  --inset-sm: inset 2px 2px 4px var(--lo), inset -2px -2px 4px var(--hi);
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  --bg: #2a2a2a;
+  --hi: #363636;
+  --lo: #1b1b1b;
+  --text: #e8e8e8;
+  --muted: #9b9b9b;
+  --accent: #4dd0e1;
+  --accent-fill: #4dd0e1;
+  --accent-2: #6c9bff;
+  --ok: #57d885;
+  --warn: #ffb066;
+  --bad: #ff7b72;
+  --accent-text: #4dd0e1;
+  --ok-text: var(--ok);
+  --warn-text: var(--warn);
+  --bad-text: #ff7b72;
+  --on-accent: #141414;
+  --hue-blue: #7ab0ff;
+  --hue-teal: #4fd3dc;
+  --hue-green: #6bdc93;
+  --hue-yellow: #ffd54f;
+  --hue-orange: #ffa45c;
+  --hue-red: #ff8a80;
+  --hue-violet: #bda3ff;
+  --hue-pink: #ff94c9;
+  color-scheme: dark;
+}
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+html,
+body {
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.35;
+}
+body {
+  user-select: none;
+  -webkit-user-select: none;
+}
+input,
+textarea,
+[contenteditable="true"] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* the main window's frame (routes/+page.svelte): gone while it fills the screen's height */
+:root {
+  --win-margin: 10px;
+  --win-radius: 14px;
+  --win-shadow: 0 1px 9px rgba(0, 0, 0, 0.42);
+}
+:root:has(.main-window.docked) {
+  --win-margin: 0px;
+  --win-radius: 0px;
+  --win-shadow: 0 0 0 transparent;
+}
+button {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: var(--bg);
+  cursor: pointer;
+}
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[contenteditable="true"]:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--accent-text) 80%, transparent);
+  outline-offset: 1px;
+}
+
+/* family scrollbar: 10 px, radius 5, track/handle greys, accent on hover */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #a3a3a3;
+  border-radius: 5px;
+  border: 2px solid var(--bg);
+  min-height: 28px;
+}
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: #575757;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--accent);
+}
+
+/* ---- cards ---- */
+.card {
+  background: var(--bg);
+  border-radius: 18px;
+  box-shadow: var(--raised);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.card-title {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.well {
+  border-radius: 14px;
+  box-shadow: var(--inset-sm);
+  padding: 10px 12px;
+}
+.muted {
+  color: var(--muted);
+}
+.hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.tone-ok {
+  color: var(--ok-text);
+}
+.tone-warn {
+  color: var(--warn-text);
+}
+.tone-bad {
+  color: var(--bad-text);
+}
+.tone-muted {
+  color: var(--muted);
+}
+
+/* ---- buttons ---- */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 10px;
+  box-shadow: var(--raised-sm);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    box-shadow 0.15s,
+    color 0.15s,
+    background-color 0.15s;
+}
+.btn:hover:not(:disabled) {
+  color: var(--accent-text);
+}
+.btn:active:not(:disabled) {
+  box-shadow: var(--inset-sm);
+}
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn.primary {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  box-shadow:
+    var(--raised-sm),
+    inset 0 0 0 1px color-mix(in srgb, black 8%, transparent);
+}
+.btn.primary:hover:not(:disabled) {
+  color: var(--on-accent);
+  background: color-mix(in srgb, var(--accent-fill) 90%, var(--on-accent));
+}
+.btn.danger {
+  color: var(--bad-text);
+}
+.btn.big {
+  min-height: 40px;
+  padding: 0 20px;
+  font-size: 14px;
+  border-radius: 12px;
+}
+.btn.sm {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 8px;
+}
+.icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 11px;
+  display: grid;
+  place-items: center;
+  box-shadow: var(--raised-sm);
+  color: var(--muted);
+  flex: none;
+  transition:
+    box-shadow 0.15s,
+    color 0.15s;
+}
+.icon-btn:hover:not(:disabled) {
+  color: var(--text);
+}
+.icon-btn:active:not(:disabled) {
+  box-shadow: var(--inset-sm);
+}
+.icon-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+/* ---- switch ---- */
+.switch {
+  width: 42px;
+  height: 24px;
+  border-radius: 12px;
+  box-shadow: var(--inset-sm);
+  padding: 3px;
+  flex: none;
+  display: block;
+}
+.switch i {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--bg);
+  box-shadow: var(--raised-sm);
+  transition:
+    transform 0.18s ease,
+    background 0.18s ease;
+}
+
+/* dark: an off knob in the background colour all but vanishes into its track; a little lighter it reads as a knob */
+:root[data-theme="dark"]:not([data-style="glass"]) .switch:not(.on) i {
+  background: color-mix(in srgb, var(--text) 26%, var(--bg));
+}
+.switch.on i {
+  transform: translateX(18px);
+  background: var(--accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+.switch:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- segmented control ---- */
+.seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: 12px;
+  box-shadow: var(--inset-sm);
+  gap: 2px;
+  max-width: 100%;
+}
+.seg button {
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 12px;
+  color: var(--muted);
+  background: transparent;
+  white-space: nowrap;
+  transition:
+    color 0.15s,
+    background-color 0.15s;
+}
+.seg button:hover:not(.on):not(:disabled) {
+  color: var(--text);
+  background-color: color-mix(in srgb, var(--text) 7%, transparent);
+}
+.seg button.on {
+  background: var(--bg);
+  box-shadow: var(--raised-sm);
+  color: var(--text);
+  font-weight: 600;
+}
+.seg button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- inputs (family: 36 px tall) ---- */
+.field {
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  border: 0;
+  background: var(--bg);
+  box-shadow: var(--inset-sm);
+  color: var(--text);
+  font: inherit;
+  min-width: 0;
+}
+.field::placeholder {
+  color: color-mix(in srgb, var(--muted) 70%, transparent);
+}
+.field.bad {
+  box-shadow:
+    var(--inset-sm),
+    inset 0 0 0 1px var(--bad);
+}
+
+/* ---- badges ---- */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  box-shadow: var(--inset-sm);
+  color: var(--muted);
+}
+.badge.ok {
+  color: var(--ok-text);
+}
+.badge.accent {
+  color: var(--accent-text);
+}
+.badge.warn {
+  color: var(--warn-text);
+}
+
+/* ---- multi-line fields ---- */
+.field.area {
+  height: auto;
+  min-height: 96px;
+  padding: 10px 12px;
+  line-height: 1.45;
+  resize: vertical;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.field.mono,
+.mono {
+  font-family: "Cascadia Mono", "Cascadia Code", Consolas, monospace;
+  font-size: 12.5px;
+}
+
+/* ---- the context menu of a card ---- */
+.ctx {
+  position: fixed;
+  z-index: 60;
+  min-width: 188px;
+  padding: 6px;
+  border-radius: 14px;
+  background: var(--pop, var(--bg));
+  box-shadow: var(--pop-shadow, var(--raised));
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ctx button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  background: transparent;
+  text-align: left;
+  font-size: 13px;
+}
+.ctx button:hover,
+.ctx button:focus-visible {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  outline: none;
+}
+.ctx button.danger {
+  color: var(--bad-text);
+}
+.ctx button svg {
+  color: var(--muted);
+  flex: none;
+}
+.ctx button.danger svg {
+  color: var(--bad-text);
+}
+.ctx hr {
+  border: 0;
+  height: 1px;
+  margin: 4px 6px;
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+/* decorations rest while nobody is at the window (calm.ts) */
+:root[data-calm] .living,
+:root[data-calm] .living * {
+  animation-play-state: paused !important;
+}
+/* what says "working" goes on, in steps: a tenth of the cost */
+:root[data-calm] .spin {
+  animation-timing-function: steps(10) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0s !important;
+    animation-duration: 0s !important;
+  }
+}

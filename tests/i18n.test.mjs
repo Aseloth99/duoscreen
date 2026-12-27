@@ -37,35 +37,36 @@ test("every placeholder of a text is in the other language too", () => {
 });
 
 test("the family's wording: Açılışta Başlat, never 'Windows ile'; themes Sistem / Koyu / Açık", () => {
-  assert.equal(dict.tr.autostart, "Açılışta Başlat");
-  assert.equal(dict.en.autostart, "Start at Login");
+  assert.equal(dict.tr.startAtLogin, "Açılışta Başlat");
+  assert.equal(dict.en.startAtLogin, "Start at Login");
   for (const v of Object.values(dict.tr)) assert.doesNotMatch(v, /windows ile başlat/i);
   assert.deepEqual([dict.tr.themeSystem, dict.tr.themeDark, dict.tr.themeLight], ["Sistem", "Koyu", "Açık"]);
   assert.equal(dict.tr.langAuto, "Otomatik (Sistem)");
 });
 
 test("the update wording: Güncellemeleri Denetle, Güncelle, Daha Sonra, Şimdi Kur; the hints say what waits for what", () => {
-  assert.equal(dict.tr.updateCheck, "Güncellemeleri Denetle");
+  assert.equal(dict.tr.checkUpdates, "Güncellemeleri Denetle");
   assert.equal(dict.tr.updateNow, "Güncelle");
   assert.equal(dict.tr.updateLater, "Daha Sonra");
   assert.equal(dict.tr.updateInstallNow, "Şimdi Kur");
-  assert.equal(dict.tr.secUpdate, "Güncelleme");
-  assert.deepEqual([dict.tr.autoCheckUpdates, dict.tr.autoInstallUpdates], ["Güncellemeleri Otomatik Denetle", "Güncellemeleri Otomatik Kur"]);
+  assert.equal(dict.tr.secUpdates, "Güncellemeler");
+  assert.deepEqual([dict.tr.autoCheck, dict.tr.autoInstall], ["Güncellemeleri Otomatik Denetle", "Güncellemeleri Otomatik Kur"]);
   // the deferral is explained where it happens
   assert.match(dict.tr.updateWaitSession, /paylaşımı bitince kurulur; açık oturum kesilmez/);
   assert.match(dict.en.updateWaitSession, /installs when the screen sharing ends/);
   assert.match(dict.tr.updateInstallNowHint, /oturumu bitirir/);
   assert.match(dict.tr.autoInstallHint, /ekran paylaşılmıyorken/);
-  // the hint says what is sent, and it is only that
-  assert.match(dict.tr.autoCheckHint, /Yalnızca uygulamanın adı ve sürümü/);
+  // the hint says when the app asks (what the request carries: app-kit's updater.rs)
+  assert.match(dict.tr.autoCheckHint, /dört saatte bir/);
+  assert.match(dict.en.autoCheckHint, /every four hours/);
   assert.match(shared("app-kit/src/updater.rs"), /format!\("\{base\}\?appName=\{\}&currentVersion=\{current\}", crate::app\(\)\.name\)/);
 });
 
-test("the design setting: Tasarım with Neumorfik / Cam, and the tip says it works with every theme", () => {
-  assert.deepEqual([dict.tr.style, dict.tr.styleNeumorphic, dict.tr.styleGlass], ["Tasarım", "Neumorfik", "Cam"]);
-  assert.deepEqual([dict.en.style, dict.en.styleNeumorphic, dict.en.styleGlass], ["Design", "Neumorphic", "Glass"]);
-  assert.match(dict.tr.styleTip, /Her temayla/);
-  assert.match(dict.en.styleTip, /every theme/);
+test("the design setting: Tasarım with Neumorfik / Cam, and the hint says what each looks like", () => {
+  assert.deepEqual([dict.tr.design, dict.tr.designNeu, dict.tr.designGlass], ["Tasarım", "Neumorfik", "Cam"]);
+  assert.deepEqual([dict.en.design, dict.en.designNeu, dict.en.designGlass], ["Design", "Neumorphic", "Glass"]);
+  for (const w of ["Neumorfik", "Cam"]) assert.ok(dict.tr.designHint.includes(w), w);
+  for (const w of ["Neumorphic", "Glass"]) assert.ok(dict.en.designHint.includes(w), w);
 });
 
 test("the two role cards say what the user asked for", () => {
@@ -78,20 +79,20 @@ test("the two role cards say what the user asked for", () => {
 // Control labels are in Title Case (every word capitalised; English keeps its short words small after the first).
 const LABELS = [
   "roleSender", "roleReceiver", "pair", "connect", "forget", "pairByAddress", "startSharing", "stopSharing",
-  "codesMatch", "cancel", "close", "reopenStream", "endSession", "settings", "back", "minimize", "hideToTray",
+  "codesMatch", "cancel", "close", "reopenStream", "endSession", "settings", "back", "minimize",
   "secGeneral", "secDisplay", "secNetwork", "secAdvanced", "role", "roleSenderShort", "roleReceiverShort", "deviceName",
-  "language", "theme", "themeSystem", "themeDark", "themeLight", "autostart", "autoConnect", "captureMonitor",
+  "language", "theme", "themeSystem", "themeDark", "themeLight", "startAtLogin", "autoConnect", "captureMonitor",
   "monitorAuto", "resolutionCap", "noCap", "fpsCap", "bitrateCap", "codecMode", "codecAuto", "codecSharp",
   "presentMonitor", "presentAuto", "fec", "fecAuto", "fecOff", "fecLow", "fecMedium", "fecHigh", "port", "highPriority",
   "allowTearing", "softwareDecode", "linkQuality", "peersTitle", "trustedTitle", "showOn", "rtt", "jitter", "loss",
   "bitrate", "frameRate", "latency", "fecInUse", "recovered", "retransmits", "keyframes", "residualLoss",
   "connectedTo", "codec", "resolution", "encoder", "decoder", "duration", "address", "thisPcName", "fingerprint",
-  "gpu", "encoders", "decoders", "version", "pairingTitle", "addressTitle", "warnTitle", "errTitle", "welcomeTitle",
-  "waitingTitle", "noPeersTitle", "forgetTitle", "style", "styleNeumorphic", "styleGlass", "recommended",
+  "gpu", "encoders", "decoders", "secAbout", "pairingTitle", "addressTitle", "warnTitle", "errTitle", "welcomeTitle",
+  "waitingTitle", "noPeersTitle", "forgetTitle", "design", "designNeu", "designGlass", "accent", "recommended",
   "virtualBadge", "primaryBadge", "pairedBadge", "newBadge", "busyBadge", "offlineBadge", "streamingBadge",
   "phaseIdle", "phaseSearching", "phaseConnecting", "phasePairing", "phaseStreamingSender", "phaseStreamingReceiver",
   "phasePaused", "phaseError", "gradeUnknown", "gradeExcellent", "gradeGood", "gradeFair", "gradePoor",
-  "secUpdate", "updateCheck", "autoCheckUpdates", "autoInstallUpdates", "updateNotes", "updateNow", "updateLater",
+  "secUpdates", "checkUpdates", "autoCheck", "autoInstall", "updateNotes", "updateNow", "updateLater",
   "updateCancel", "updateRetry", "updateInstallNow", "updateMandatory",
   "vdTitleNone", "displayModeTitle", "modeExtend", "modeMirror", "mirrorMonitor", "installDriver", "netPublicTitle", "netOpen", "sharedScreen", "codecH264",
   "presetTitle", "presetText", "presetBalanced", "presetMotion", "presetCustom", "diagTitle", "diagButton",
@@ -100,9 +101,10 @@ const LABELS = [
   "netHide", "linkTestTitle", "linkTestRun", "linkTestAgain", "ltSpeed", "ltConnection", "ltApply", "ltNow", "wizTitle", "wizRole", "wizPair",
   "wizVirtual", "wizFirewall", "wizTest", "wizNext", "wizBack", "wizSkip", "wizFinish", "wizReopen", "wizOpen",
   "menuShow", "menuHide", "menuQuit", "menuFiles", "touchRow", "penRow", "fileTransfer", "filesRow", "filesTitle",
-  "filesPick", "filesPickFolder", "filesOpenFolder", "filesCancel",
+  "filesPick", "filesPickFolder", "filesOpenFolder", "resetSettings", "resetYes", "maximize", "menuSettings",
+  "groupThisPc", "groupStart", "groupSession", "groupQuality", "groupConnection", "groupPerformance", "groupDevice", "groupUpdates", "groupReset",
   "audioToPeer", "audioRow", "cableRow", "presentationMode", "presentRow", "presentOpen",
-  "codeTitle", "codeShow", "codeNew", "codeConnect", "codeCancel", "codeRetry", "codeFailedTitle", "codeExpiredTitle", "pathRow",
+  "codeTitle", "codeShow", "codeNew", "codeConnect", "codeRetry", "codeFailedTitle", "codeExpiredTitle", "pathRow",
 ];
 const SMALL_EN = new Set(["a", "an", "the", "to", "of", "on", "in", "by", "at", "for", "and", "or"]);
 // Turkish keeps the question particle and the short conjunctions small ("Unutulsun mu?").
@@ -180,7 +182,8 @@ test("the virtual screen card names the buttons it tells the user to press", () 
 
 test("every text key the UI asks for exists in both languages", () => {
   const used = new Set();
-  for (const f of files(join(root, "src"), [".svelte", ".ts"])) {
+  // (hues.ts: its keys are icon names)
+  for (const f of files(join(root, "src"), [".svelte", ".ts"]).filter((f) => basename(f) !== "hues.ts")) {
     const src = readFileSync(f, "utf8");
     for (const m of src.matchAll(/\b(?:tr|trf|t\(\s*\w+(?:\.\w+)*\s*,)\s*\(?\s*"(\w+)"/g)) used.add(m[1]);
     for (const m of src.matchAll(/\bkey:\s*"(\w+)"/g)) used.add(m[1]);
@@ -216,7 +219,7 @@ test("no hard-coded words in the components: every visible text comes from the d
   const SAME = /\b(fps|Mbps|Hz|ms|Esc|F2|Shift)\b/g;
   for (const f of files(join(root, "src"), [".svelte"])) {
     for (const text of markupTexts(readFileSync(f, "utf8"))) {
-      assert.doesNotMatch(text.replace(SAME, ""), /\p{L}/u, `${basename(f)}: "${text}"`);
+      assert.doesNotMatch(text.replace(SAME, "").replace(/&\w+;/g, ""), /\p{L}/u, `${basename(f)}: "${text}"`);
     }
   }
   // the scanner itself sees text

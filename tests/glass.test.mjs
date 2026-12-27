@@ -15,9 +15,9 @@ function rules(css) {
 }
 const glass = () => rules(read("src/glass.css"));
 
-/** Every stylesheet of the app: app.css, glass.css and the <style> blocks of the components. */
+/** Every stylesheet of the app: base.css, app.css, glass.css and the <style> blocks of the components. */
 function allStyles() {
-  const out = [["src/app.css", read("src/app.css")], ["src/glass.css", read("src/glass.css")]];
+  const out = [["src/base.css", read("src/base.css")], ["src/app.css", read("src/app.css")], ["src/glass.css", read("src/glass.css")]];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
       const p = join(dir, name);
@@ -41,7 +41,7 @@ test("glass: only the floating panels blur what is behind them; nothing that scr
       .flatMap(([sel]) => selectors(sel));
     if (file.endsWith("glass.css")) blurredInGlass = blurred.length;
     for (const sel of blurred) {
-      assert.match(sel, /\.(tip|dialog|backdrop|menu)\b/, `${file}: ${sel} has a backdrop-filter`);
+      assert.match(sel, /\.(tip|dialog|backdrop|menu|ctx|wtoast)\b/, `${file}: ${sel} has a backdrop-filter`);
       assert.doesNotMatch(sel, /\.card\b(?!.*\.dialog)|\bmain\b|\.shell\b|\bli\b|\.row\b|\.cols?\b|\.well\b/, `${file}: ${sel} has a backdrop-filter`);
     }
   }
@@ -79,10 +79,13 @@ test("glass: every rule is behind data-style=\"glass\", so Neumorfik reads none 
   for (const [sel] of glass()) {
     for (const one of selectors(sel)) assert.match(one, /^:root\[data-style="glass"\]/, one);
   }
-  // the page imports it after app.css, and only applyStyle sets the attribute
-  const page = read("src/routes/+page.svelte");
-  assert.ok(page.indexOf('import "../app.css"') < page.indexOf('import "../glass.css"'));
-  assert.match(page, /applyStyle\(document\.documentElement, store\.style\)/);
+  // every page imports it after app.css, and only applyLook sets the attribute
+  for (const [file, up] of [["src/routes/+page.svelte", ".."], ["src/routes/toast/+page.svelte", "../.."], ["src/routes/menu/+page.svelte", "../.."]]) {
+    const page = read(file);
+    assert.ok(page.indexOf(`import "${up}/app.css"`) >= 0, file);
+    assert.ok(page.indexOf(`import "${up}/app.css"`) < page.indexOf(`import "${up}/glass.css"`), file);
+    assert.match(page, /applyLook\(document\.documentElement,/, file);
+  }
 });
 
 // ---------------------------------------------------------------- contrast (WCAG AA for body text: 4.5:1)
@@ -172,19 +175,24 @@ for (const [theme, selector] of [
       "--warn-text": ["card", "well", "dialog"],
       "--bad-text": ["scene", "card", "well", ...dialog],
     };
-    for (const [name, where] of Object.entries(ON)) {
-      const fg = color(v[name]);
+    // the colour's text shade comes from prefs.ts (inline on <html>): each of the ten is measured
+    const accents = Object.entries(prefs.ACCENTS).map(([k, a]) => [`--accent-text (${k})`, a[theme].text]);
+    const texts = Object.entries(ON).flatMap(([name, where]) =>
+      name === "--accent-text" ? accents.map(([n, c]) => [n, c, where]) : [[name, v[name], where]],
+    );
+    for (const [name, value, where] of texts) {
+      const fg = color(value);
       const mine = surfaces.filter(([kind]) => where.includes(kind));
       const worst = mine.reduce((w, s) => (contrast(fg, s[1]) < contrast(fg, w[1]) ? s : w));
       const c = contrast(fg, worst[1]);
-      assert.ok(c >= 4.5, `${theme} ${name} ${v[name]}: ${c.toFixed(2)}:1 on the ${worst[0]} (rgb ${worst[1].slice(0, 3).map(Math.round)})`);
+      assert.ok(c >= 4.5, `${theme} ${name} ${value}: ${c.toFixed(2)}:1 on the ${worst[0]} (rgb ${worst[1].slice(0, 3).map(Math.round)})`);
     }
   });
 }
 
 test("glass: the accents and the status colours stay the Neumorphic ones (only text shades change)", () => {
   const css = read("src/glass.css").replace(/\/\*[\s\S]*?\*\//g, "");
-  assert.doesNotMatch(css, /--(accent|accent-2|ok|warn|bad|on-accent):/, "graphics colours are not redefined");
+  assert.doesNotMatch(css, /--(accent|accent-2|accent-fill|accent-text|ok|warn|bad|on-accent):/, "colours are not redefined");
   const hover = glass().find(([sel]) => sel.includes(".btn:not(.primary):hover"));
   assert.ok(hover && /color:\s*var\(--text\)/.test(hover[1]), "hovered buttons keep the text colour (see the contrast test)");
   const light = block(':root[data-style="glass"]:not([data-theme="dark"])');
@@ -193,12 +201,58 @@ test("glass: the accents and the status colours stay the Neumorphic ones (only t
 });
 
 test("the design setting: Neumorfik is the default, anything unknown is Neumorfik, Cam sets data-style", () => {
-  assert.deepEqual([...prefs.STYLE_MODES], ["neumorphic", "glass"]);
-  for (const v of [undefined, null, "", "Glass", "frosted", 7]) assert.equal(prefs.resolveStyle(v), "neumorphic", String(v));
-  assert.equal(prefs.resolveStyle("glass"), "glass");
-  const el = { dataset: {} };
-  prefs.applyStyle(el, "glass");
+  assert.deepEqual([...prefs.DESIGNS], ["neumorphic", "glass"]);
+  for (const v of [undefined, null, "", "Glass", "frosted", 7]) assert.equal(prefs.resolveDesign(v), "neumorphic", String(v));
+  assert.equal(prefs.resolveDesign("glass"), "glass");
+  const props = {};
+  const el = { dataset: {}, style: { setProperty: (k, v) => (props[k] = v) } };
+  prefs.applyLook(el, "dark", "glass", "rose");
   assert.equal(el.dataset.style, "glass");
-  prefs.applyStyle(el, "neumorphic");
+  assert.equal(el.dataset.theme, "dark");
+  assert.equal(props["--accent"], prefs.ACCENTS.rose.dark.accent);
+  assert.equal(props["--accent-text"], prefs.ACCENTS.rose.dark.text);
+  prefs.applyLook(el, "light", "neumorphic", "nonsense");
   assert.equal("style" in el.dataset, false, "Neumorfik has no attribute at all");
+  assert.equal(props["--accent"], prefs.ACCENTS.teal.light.accent, "an unknown colour is the default");
+});
+
+// ---------------------------------------------------------------- the colours on the Neumorphic surfaces
+
+test("neumorphic: every colour keeps 4.5:1 as text on the page and in wells, and its button text on its fill", () => {
+  const css = (read("src/base.css") + read("src/app.css")).replace(/\/\*[\s\S]*?\*\//g, "");
+  const tokens = (sel) => {
+    const i = css.indexOf(sel + " {");
+    const body = css.slice(i, css.indexOf("}", i));
+    return Object.fromEntries([...body.matchAll(/(--[\w-]+):\s*([^;]+);/g)].map((m) => [m[1], m[2].trim()]));
+  };
+  const light = tokens(":root");
+  const dark = tokens(':root[data-theme="dark"]');
+  for (const [theme, v] of [["light", light], ["dark", { ...light, ...dark }]]) {
+    // the page, a raised card (same colour) and an inset well (the page darkened a little by its inner shadow)
+    const bg = color(v["--bg"]);
+    const lo = color(v["--lo"]);
+    const well = over([...lo.slice(0, 3), 0.35], bg);
+    for (const [name, a] of Object.entries(prefs.ACCENTS)) {
+      const s = a[theme];
+      for (const [where, surface] of [["page", bg], ["well", well]]) {
+        const c = contrast(color(s.text), surface);
+        assert.ok(c >= 4.5, `${theme} ${name} text ${s.text}: ${c.toFixed(2)}:1 on the ${where}`);
+      }
+      const b = contrast(color(s.onFill), color(s.fill));
+      assert.ok(b >= 4.5, `${theme} ${name} button text ${s.onFill} on ${s.fill}: ${b.toFixed(2)}:1`);
+    }
+    for (const name of ["--text", "--muted"]) {
+      const c = contrast(color(v[name]), well);
+      assert.ok(c >= 4.5, `${theme} ${name}: ${c.toFixed(2)}:1 in a well`);
+    }
+  }
+});
+
+test("the family's ten colours, in its order, each with all four shades for both themes", () => {
+  assert.deepEqual(prefs.ACCENT_ORDER, ["cyan", "blue", "teal", "indigo", "violet", "rose", "orange", "red", "green", "yellow"]);
+  for (const a of Object.values(prefs.ACCENTS)) {
+    for (const theme of ["light", "dark"]) {
+      for (const k of ["accent", "fill", "onFill", "text"]) assert.match(a[theme][k], /^#[0-9a-f]{6}$/);
+    }
+  }
 });

@@ -143,6 +143,18 @@ fn set_autostart(app: S, enabled: bool) -> Value {
     app.svc.set_autostart(enabled)
 }
 
+/// "Varsayılanlara Sıfırla" (what stays: `Settings::reset`; paired computers are no settings).
+#[tauri::command(async)]
+fn reset_settings(app: S) -> Value {
+    app.svc.save_settings(app.svc.settings().reset())
+}
+
+/// The app's own website in the browser, and no other address.
+#[tauri::command(async)]
+fn open_link(url: String) -> bool {
+    updater::validate_url(&url) && spawn_quiet("explorer.exe", &[&url]).is_ok()
+}
+
 // ------------------------------------------------------------------ "Dosya Aktarımı"
 
 /// Files and folders to the other computer (the window's drop zone gets them from Rust, see `run`; this is for paths
@@ -315,6 +327,20 @@ fn emitter(app: AppHandle, state: Arc<AppState>) {
     }
 }
 
+/// The app's identifier (single instance, WebView data). A copy with a folder of its own (`DUOSCREEN_HOME`: a trial) is
+/// another app: the single instance must not hand it to the one that is running.
+fn identifier() -> String {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    match std::env::var_os("DUOSCREEN_HOME").filter(|h| !h.is_empty()) {
+        Some(home) => {
+            let mut h = DefaultHasher::new();
+            home.to_string_lossy().to_lowercase().hash(&mut h);
+            format!("{IDENTIFIER}.duoscreen-test-{:08x}", h.finish() as u32)
+        }
+        None => IDENTIFIER.into(),
+    }
+}
+
 pub fn run() {
     // Unattended install: an exe named "...Katılımsız..." installs itself for this user and starts the installed copy;
     // `--kaldir` removes the installed copy (app-kit's tektik). Before everything else: the update probation and the single
@@ -326,10 +352,11 @@ pub fn run() {
     start::wait_for_previous_instance();
     // The first starts after an update are on probation: a new version that keeps dying is rolled back. (Not for a
     // development build: it shares the folder the released app keeps its previous version in.)
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
     if !cfg!(debug_assertions) && updater::startup_guard(&context.config().identifier) {
         return;
     }
+    context.config_mut().identifier = identifier();
     let dir = duo_core::config::app_dir();
     let _ = std::fs::create_dir_all(&dir);
     app_kit::log::panics_go_to(&dir);
@@ -351,12 +378,15 @@ pub fn run() {
             disconnect,
             show_stream,
             set_autostart,
+            reset_settings,
+            open_link,
             send_files,
             pick_files,
             cancel_transfer,
             open_received_folder,
             toast_hide,
             window::window_minimize,
+            window::window_toggle_maximize,
             window::window_hide,
             window::window_start_drag,
             window::quit_app,
@@ -411,7 +441,7 @@ pub fn run() {
                 if cfg.label == app_shell::toast::TOAST_LABEL {
                     continue;
                 }
-                tauri::WebviewWindowBuilder::from_config(app.handle(), &cfg)?.build()?;
+                window::builder(app.handle(), &cfg)?.build()?;
             }
             if let Some(w) = app.get_webview_window("main") {
                 window::stays_in_tray(&w);

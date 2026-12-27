@@ -18,12 +18,15 @@ export const COMMANDS = [
   "disconnect",
   "show_stream",
   "set_autostart",
+  "reset_settings",
+  "open_link",
   "send_files",
   "pick_files",
   "cancel_transfer",
   "open_received_folder",
   "toast_hide",
   "window_minimize",
+  "window_toggle_maximize",
   "window_hide",
   "window_start_drag",
   "quit_app",
@@ -53,6 +56,7 @@ export type Command = (typeof COMMANDS)[number];
 export const STATE_EVENT = "duo://state";
 export const UPDATE_EVENT = "duo://update";
 export const OPEN_UPDATE_EVENT = "duo://open-update";
+export const OPEN_SETTINGS_EVENT = "duo://open-settings";
 export const MENU_STATE_EVENT = "duo://menu-state";
 export const MENU_SHOWN_EVENT = "duo://menu-shown";
 export const TOAST_EVENT = "duo://toast";
@@ -63,6 +67,8 @@ export interface Backend {
   onUpdate(cb: (u: UpdateStatus) => void): Promise<() => void>;
   /** The tray's "Güncelle · vX". */
   onOpenUpdate(cb: () => void): Promise<() => void>;
+  /** The tray's "Ayarlar". */
+  onOpenSettings(cb: () => void): Promise<() => void>;
   /** The tray menu window: its state changed (`shown` false) or it is being shown (`shown` true). */
   onMenu(cb: (state: TrayMenuState, shown: boolean) => void): Promise<() => void>;
   /** The file notice window: a newer outcome is in the state. */
@@ -86,6 +92,7 @@ function backend(): Promise<Backend> {
         onState: async (cb) => listen<AppState>(STATE_EVENT, (e) => cb(e.payload)),
         onUpdate: async (cb) => listen<UpdateStatus>(UPDATE_EVENT, (e) => cb(e.payload)),
         onOpenUpdate: async (cb) => listen(OPEN_UPDATE_EVENT, () => cb()),
+        onOpenSettings: async (cb) => listen(OPEN_SETTINGS_EVENT, () => cb()),
         onMenu: async (cb) => {
           const offs = await Promise.all([
             listen<TrayMenuState>(MENU_STATE_EVENT, (e) => cb(e.payload, false)),
@@ -131,6 +138,11 @@ export async function onUpdate(cb: (u: UpdateStatus) => void): Promise<() => voi
 /** Hear the tray's "Güncelle · vX". */
 export async function onOpenUpdate(cb: () => void): Promise<() => void> {
   return (await backend()).onOpenUpdate(cb);
+}
+
+/** Hear the tray's "Ayarlar". */
+export async function onOpenSettings(cb: () => void): Promise<() => void> {
+  return (await backend()).onOpenSettings(cb);
 }
 
 /** The file notice window: hear that a newer outcome is in the state. */

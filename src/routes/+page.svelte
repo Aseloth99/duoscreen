@@ -10,13 +10,16 @@
   import PairingDialog from "#lib/PairingDialog.svelte";
   import Tooltip from "#lib/Tooltip.svelte";
   import { store, SECTIONS, type Section } from "#lib/store.svelte.ts";
+  import { onOpenSettings } from "#lib/backend.ts";
   import { update, type CheckResult } from "#lib/update.svelte.ts";
   import { tr } from "#lib/tr.ts";
-  import { applyStyle } from "#lib/prefs.ts";
+  import { applyLook } from "#lib/prefs.ts";
   import { calm } from "#lib/calm.ts";
+  import { noBrowserMenu } from "#lib/pagekeys.ts";
 
   onMount(() => {
     calm();
+    noBrowserMenu();
     // Dev only (vite + mock, for screenshots): open a view / section straight from the URL.
     if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
       const q = new URLSearchParams(window.location.search);
@@ -35,40 +38,51 @@
       store.view = "settings";
       store.section = "update";
     });
+    void onOpenSettings(() => {
+      if (store.app?.firstRun) return;
+      store.wizard = false;
+      store.view = "settings";
+    });
+    measure();
   });
 
   $effect(() => {
-    document.documentElement.dataset.theme = store.theme;
+    applyLook(document.documentElement, store.theme, store.design, store.accent);
     document.documentElement.lang = store.lang;
   });
-  // Neumorfik or Cam: the attribute glass.css keys on (Neumorfik has none). Every theme works with both.
-  $effect(() => {
-    applyStyle(document.documentElement, store.style);
-  });
+
+  /** Maximized (or as tall as the screen): the window's rounded corners and shadow go. */
+  let docked = $state(false);
+  function measure() {
+    docked = window.innerHeight >= window.screen.availHeight - 2;
+  }
 
   async function leaveSettings() {
     await store.flush();
     store.view = "main";
   }
   const app = $derived(store.app);
+  const settingsOpen = $derived(store.view === "settings" && !!app && !app.firstRun && !store.wizard);
   // the first run opens the setup wizard; it stays open after the role is picked until it is finished or skipped
   $effect(() => {
     if (app?.firstRun) store.wizard = true;
   });
 </script>
 
-<div class="shell">
-  {#if store.view === "settings" && app && !app.firstRun && !store.wizard}
+<svelte:window onresize={measure} />
+
+<div class={["shell", "main-window", { docked }]}>
+  {#if settingsOpen}
     <TitleBar title={tr("settings")} onBack={leaveSettings} />
   {:else}
     <TitleBar />
   {/if}
-  <main>
+  <main class={{ paged: settingsOpen }}>
     {#if !app || !store.settings}
-      <div class="loading"><span class="spin"></span></div>
+      <div class="loading"><span class="spin big"></span></div>
     {:else if app.firstRun || store.wizard}
       <Wizard />
-    {:else if store.view === "settings"}
+    {:else if settingsOpen}
       <SettingsView />
     {:else if app.settings.role === "receiver"}
       <ReceiverView />
@@ -86,13 +100,24 @@
 <Tooltip />
 
 <style>
+  /* A transparent window: the page draws the rounded corners and the shadow itself (Windows 10 has neither for a
+     frameless window). The margin is where the window is resized, like the invisible border of a normal window. */
+  :global(html),
+  :global(body) {
+    background: transparent !important;
+  }
   .shell {
-    height: 100vh;
+    position: relative;
+    margin: var(--win-margin);
+    height: calc(100vh - 2 * var(--win-margin));
     display: flex;
     flex-direction: column;
     overflow: hidden;
     background: var(--bg);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--lo) 70%, transparent);
+    border-radius: var(--win-radius);
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--lo) 70%, transparent),
+      var(--win-shadow);
   }
   main {
     flex: 1;
@@ -102,23 +127,22 @@
     /* room for the cards' shadows so they are not clipped by the scroll area */
     padding: 8px 20px 24px;
   }
+  /* the settings scroll beside their menu */
+  main.paged {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 0;
+  }
   .loading {
     display: grid;
     place-items: center;
     height: 60%;
   }
-  .spin {
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
-    border: 3px solid color-mix(in srgb, var(--accent) 25%, transparent);
-    border-top-color: var(--accent);
-    animation: spin 0.9s linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
+  .spin.big {
+    width: 24px;
+    height: 24px;
+    border-width: 3px;
   }
   .cmd-err {
     margin-top: 14px;

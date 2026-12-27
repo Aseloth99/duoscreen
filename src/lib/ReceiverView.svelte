@@ -111,7 +111,7 @@
                   <span class="muted addr">{d.lastAddr}</span>
                 </div>
                 {#if s.peerId === d.id && streaming}<span class="badge accent">{tr("streamingBadge")}</span>{/if}
-                <button class="icon-btn sm" use:tip={tr("forget")} aria-label={tr("forget")} onclick={() => (forgetting = d)}>
+                <button class="icon-btn sm" {@attach tip(() => tr("forget"))} aria-label={tr("forget")} onclick={() => (forgetting = d)}>
                   <Icon name="trash" size={14} />
                 </button>
               </li>
@@ -122,7 +122,7 @@
       {#if !waiting}
         <FilesCard />
       {/if}
-      <p class="fp hint" use:tip={tr("fingerprintHint")}>
+      <p class="fp hint" {@attach tip(() => tr("fingerprintHint"))}>
         <Icon name="key" size={13} />
         {fingerprint(app.identity.fingerprint)}
       </p>

@@ -2,8 +2,8 @@
   // "Son Oturumlar": the last sessions, newest first (sessions.json, kept by the backend; numbers only).
   import type { SessionRecord } from "./api";
   import { call } from "./backend";
-  import { duration, mbps, ms, resolution, when } from "./format";
-  import { loss, tr, tx } from "./tr";
+  import { duration, resolution, when } from "./format";
+  import { loss, tr, tx, mbps, ms } from "./tr";
   import { store } from "./store.svelte";
 
   const SHOWN = 8;
