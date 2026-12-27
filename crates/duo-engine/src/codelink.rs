@@ -35,6 +35,8 @@ use crate::udpstream::UdpStream;
 pub const STUN_WAIT: Duration = Duration::from_millis(1500);
 /// A STUN request with no answer yet is sent again this often within [`STUN_WAIT`].
 pub const STUN_RESEND: Duration = Duration::from_millis(400);
+/// So long the names of the STUN servers may take; what is not found by then is left out.
+const NAME_WAIT: Duration = Duration::from_secs(2);
 /// A side that typed the code waits this long for the other side's offer before it says "not found".
 pub const JOIN_WAIT_MS: u64 = 20_000;
 /// Our offer goes out again this often while waiting (the other side reads the last two minutes)...
@@ -198,13 +200,37 @@ pub struct StunInfo {
     pub answers: usize,
 }
 
-/// Asks every server at once from `sock` and waits up to `wait` for the answers. The first server's answer is the
-/// one used (the list is in order of preference); IPv4 only (our sockets are IPv4).
+/// The addresses of the servers whose names were found within `wait`, in the list's order. All names are looked up at
+/// the same time: Windows can take many seconds over one while the name server does not answer, and nobody can stop it
+/// (a late thread ends by itself, its answer is not used).
+fn find_servers(servers: &[String], wait: Duration, look_up: fn(&str) -> Option<SocketAddr>) -> Vec<(usize, SocketAddr)> {
+    let (tell, told) = std::sync::mpsc::channel();
+    for (i, s) in servers.iter().enumerate() {
+        let (tell, name) = (tell.clone(), s.clone());
+        let work = move || {
+            if let Some(a) = look_up(&name) {
+                let _ = tell.send((i, a));
+            }
+        };
+        let _ = std::thread::Builder::new().name("stun name".into()).spawn(work);
+    }
+    drop(tell);
+    let t_end = std::time::Instant::now() + wait;
+    let mut found = vec![];
+    // ends early when every thread is done (the channel closes)
+    while let Ok(one) = told.recv_timeout(t_end.saturating_duration_since(std::time::Instant::now())) {
+        found.push(one);
+    }
+    found.sort_by_key(|f| f.0);
+    found
+}
+
+/// Asks every server at once from `sock` and waits up to `wait` for the answers (after at most [`NAME_WAIT`] for their
+/// names). The first server's answer is the one used (the list is in order of preference); IPv4 only (our sockets are
+/// IPv4).
 pub fn stun_query(sock: &UdpSocket, servers: &[String], wait: Duration) -> StunInfo {
     let mut asked: Vec<(usize, SocketAddr, [u8; 12])> = vec![];
-    for (i, s) in servers.iter().enumerate() {
-        let Ok(addrs) = s.to_socket_addrs() else { continue };
-        let Some(a) = addrs.into_iter().find(|a| a.is_ipv4()) else { continue };
+    for (i, a) in find_servers(servers, NAME_WAIT, |s| s.to_socket_addrs().ok()?.find(SocketAddr::is_ipv4)) {
         let Ok(txid) = duo_core::crypto::random_bytes::<12>() else { continue };
         if sock.send_to(&stun::binding_request(&txid), a).is_ok() {
             asked.push((i, a, txid));
@@ -585,6 +611,30 @@ mod tests {
         let info = stun_query(&sock, &[silent.local_addr().unwrap().to_string(), "no-such-host.invalid:3478".into()], Duration::from_millis(300));
         assert_eq!(info, StunInfo::default());
         assert!(now_us() - t0 < 3_000_000);
+    }
+
+    #[test]
+    fn a_name_server_that_does_not_answer_holds_nothing_up() {
+        fn look_up(s: &str) -> Option<SocketAddr> {
+            if s == "slow" {
+                std::thread::sleep(Duration::from_secs(4));
+            }
+            match s {
+                "slow" | "one" => Some("192.0.2.1:3478".parse().unwrap()),
+                "two" => Some("192.0.2.2:3478".parse().unwrap()),
+                _ => None,
+            }
+        }
+        let names = |all: &[&str]| all.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let two: SocketAddr = "192.0.2.2:3478".parse().unwrap();
+        let t0 = now_us();
+        assert_eq!(find_servers(&names(&["slow", "two"]), Duration::from_millis(500), look_up), [(1, two)]);
+        assert!((400_000..3_000_000).contains(&(now_us() - t0)));
+        // nothing left to wait for: back at once, in the list's order
+        let t0 = now_us();
+        let found = find_servers(&names(&["one", "none", "two"]), Duration::from_secs(20), look_up);
+        assert_eq!(found.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 2]);
+        assert!(now_us() - t0 < 5_000_000);
     }
 
     fn env(rdv: &MemoryRendezvous, stun: &FakeStun, role: Role, name: &str) -> CodeEnv {
