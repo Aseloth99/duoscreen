@@ -527,6 +527,20 @@ export function sampleFiles(kind: string, folder: string, now: number): AppState
   }
 }
 
+/** `&lang=en`: the made-up names in English too, for the English screenshots. */
+const ENGLISH: [string, string][] = [
+  ["Salon-Laptop", "Living-Room-Laptop"],
+  ["Çalışma-Odası", "Study-PC"],
+  ["Masaüstü-PC", "Desktop-PC"],
+  ["Eski-Dizüstü", "Old-Laptop"],
+  ["Dahili Ekran", "Built-in Display"],
+  ["Ev-5G", "Home-5G"],
+  ["İndirilenler", "Downloads"],
+];
+function inEnglish(state: AppState): AppState {
+  return JSON.parse(ENGLISH.reduce((text, [tr, en]) => text.replaceAll(tr, en), JSON.stringify(state)));
+}
+
 export function createMock(search: string): Backend {
   const params = new URLSearchParams(search);
   let state = sceneState(sceneFrom(search), Date.now());
@@ -534,6 +548,7 @@ export function createMock(search: string): Backend {
   if (theme === "dark" || theme === "light" || theme === "system") state.settings.theme = theme;
   const lang = params.get("lang");
   if (lang === "tr" || lang === "en") state.settings.lang = lang;
+  if (lang === "en") state = inEnglish(state);
   const style = params.get("style");
   if (style === "glass" || style === "neumorphic") state.settings.style = style;
   const accent = params.get("accent");
