@@ -24,10 +24,12 @@ test("no window is made with the browser's own keys (F5 would load the page agai
   let made = 0;
   for (const [file, src] of sources) {
     const code = src.split(/#\[cfg\(test\)\]\r?\nmod \w+ \{/)[0]; // (the tests are at the end of a file)
-    assert.doesNotMatch(code, /WebviewWindowBuilder::from_config\(/, `${file}: app_shell::window::builder makes them`);
+    assert.doesNotMatch(code, /WebviewWindowBuilder::from_config\(/, `${file}: app_shell::window::make makes them`);
     for (const m of code.matchAll(/Webview(?:Window)?Builder::new\([\s\S]*?;/g)) assert.match(m[0], /\.browser_accelerator_keys\(cfg!\(debug_assertions\)\)/, file);
-    made += [...code.matchAll(/window::builder\(|Webview(?:Window)?Builder::new\(/g)].length;
+    made += [...code.matchAll(/window::make\(|Webview(?:Window)?Builder::new\(/g)].length;
   }
   assert.ok(made >= 3, `found ${made} windows`);
+  // and a see-through one stays it when Windows draws the desktop anew
+  assert.match(shared("app-shell/src/window.rs"), /pub fn make[\s\S]{0,200}cfg\.transparent[\s\S]{0,60}clear::keep_window/);
   assert.match(shared("app-shell/src/window.rs"), /WebviewWindowBuilder::from_config\(app, cfg\)\?\.browser_accelerator_keys\(cfg!\(debug_assertions\)\)/);
 });

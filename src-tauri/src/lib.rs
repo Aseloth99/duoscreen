@@ -441,7 +441,7 @@ pub fn run() {
                 if cfg.label == app_shell::toast::TOAST_LABEL {
                     continue;
                 }
-                window::builder(app.handle(), &cfg)?.build()?;
+                window::make(app.handle(), &cfg)?;
             }
             if let Some(w) = app.get_webview_window("main") {
                 window::stays_in_tray(&w);

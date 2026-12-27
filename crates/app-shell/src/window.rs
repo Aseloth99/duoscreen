@@ -22,8 +22,17 @@ pub fn set_webview_visible<R: Runtime>(window: &WebviewWindow<R>, visible: bool)
 /// not a web page: F5 and Ctrl+R would load it again and forget what is being written, Ctrl+P would print it. Copy,
 /// paste and the page's own shortcuts go on working. (A debug build keeps the keys. They are said to the builder: a
 /// WebView2 that has begun its first page takes this setting only with the next one.)
-pub fn builder<'a, R: Runtime>(app: &'a AppHandle<R>, cfg: &WindowConfig) -> tauri::Result<WebviewWindowBuilder<'a, R, AppHandle<R>>> {
+fn builder<'a, R: Runtime>(app: &'a AppHandle<R>, cfg: &WindowConfig) -> tauri::Result<WebviewWindowBuilder<'a, R, AppHandle<R>>> {
     Ok(WebviewWindowBuilder::from_config(app, cfg)?.browser_accelerator_keys(cfg!(debug_assertions)))
+}
+
+/// Makes a window of tauri.conf.json; a see-through one stays it (`clear`).
+pub fn make<R: Runtime>(app: &AppHandle<R>, cfg: &WindowConfig) -> tauri::Result<WebviewWindow<R>> {
+    let w = builder(app, cfg)?.build()?;
+    if cfg.transparent {
+        crate::clear::keep_window(&w);
+    }
+    Ok(w)
 }
 
 fn on_screen<R: Runtime>(w: &WebviewWindow<R>) -> bool {

@@ -1,6 +1,6 @@
 //! The Tauri side of what the desktop apps share: the tray icon and its menu window (`tray`), the main window's own
 //! buttons and the way it hides (`window`), the notice at the bottom right (`toast`), the update that offers and
-//! installs itself (`update`) and what happens right at the start and the end of the process (`start`).
+//! installs itself (`update`), what keeps the windows see-through (`clear`) and what happens right at the start and the end of the process (`start`).
 //!
 //! The app's state answers the questions of `Shell` and is managed twice: as itself, and as `Arc<dyn Shell>`.
 use std::path::Path;
@@ -10,6 +10,7 @@ use app_kit::updater;
 use app_kit::updatestate::Moment;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow, Wry};
 
+pub mod clear;
 pub mod start;
 pub mod toast;
 pub mod tray;
