@@ -21,8 +21,9 @@ use windows::Win32::System::RemoteDesktop::{WTS_CURRENT_SERVER_HANDLE, WTS_PROCE
 use windows::Win32::System::Threading::{GetCurrentProcessId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, IsWindowVisible, KillTimer, SetTimer, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_NCDESTROY, WM_SHOWWINDOW, WM_SIZE, WM_TIMER,
+    FindWindowW, GetClientRect, GetWindowThreadProcessId, IsWindowVisible, KillTimer, SetTimer, WM_ACTIVATE, WM_DISPLAYCHANGE, WM_DWMCOMPOSITIONCHANGED, WM_NCDESTROY, WM_SHOWWINDOW, WM_SIZE, WM_TIMER,
 };
+use windows::core::w;
 
 /// Ours among the window's subclasses and timers.
 const ID: usize = 0x4c75;
@@ -73,30 +74,43 @@ fn runs(pid: u32) -> bool {
     }
 }
 
+/// The owner of dwm.exe's own hidden window: the new one as soon as it is ready, for next to nothing, and never the one
+/// that ended. (There is none on a desktop other than the user's.)
+fn by_window() -> Option<u32> {
+    let mut pid = 0;
+    // SAFETY: a window looked for and asked for its process.
+    unsafe {
+        let w = FindWindowW(w!("Dwm"), w!("DWM Notification Window")).ok()?;
+        GetWindowThreadProcessId(w, Some(&raw mut pid));
+    }
+    (pid != 0).then_some(pid)
+}
+
+/// The same without that window: whether the number last seen still runs, else the list. Nothing: no news.
+fn by_number(pid: u32) -> Option<u32> {
+    let mut listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
+    if VAIN.load(SeqCst) >= 30 || (pid != 0 && runs(pid) && listed.is_some_and(|at| at.elapsed() < LIST_AGAIN)) {
+        return None;
+    }
+    *listed = Some(Instant::now());
+    let found = dwm();
+    if found.is_some() { VAIN.store(0, SeqCst) } else { _ = VAIN.fetch_add(1, SeqCst) }
+    found
+}
+
 /// How often dwm.exe began anew since we look.
 fn round() -> u32 {
     let pid = SEEN.load(SeqCst);
-    let mut listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
-    if pid != 0 && runs(pid) && listed.is_some_and(|at| at.elapsed() < LIST_AGAIN) {
-        return ROUND.load(SeqCst);
-    }
-    *listed = Some(Instant::now());
-    if VAIN.load(SeqCst) < 30 {
-        match dwm() {
-            Some(new) => {
-                VAIN.store(0, SeqCst);
-                // (the first look is no news)
-                if SEEN.swap(new, SeqCst) != new && pid != 0 {
-                    ROUND.fetch_add(1, SeqCst);
-                }
-            }
-            None => _ = VAIN.fetch_add(1, SeqCst),
+    if let Some(new) = by_window().or_else(|| by_number(pid)) {
+        // (the first look is no news)
+        if SEEN.swap(new, SeqCst) != new && pid != 0 {
+            ROUND.fetch_add(1, SeqCst);
         }
     }
     ROUND.load(SeqCst)
 }
 
-/// For trials: takes this process for dwm.exe. When it ends, the windows do what they do when dwm.exe has begun anew.
+/// For trials: as if dwm.exe had been this process when it was last seen.
 #[doc(hidden)]
 pub fn take_for_dwm(pid: u32) {
     SEEN.store(pid, SeqCst);
@@ -207,30 +221,24 @@ mod tests {
     fn dwm_beginning_anew_is_noticed_once() {
         let real = dwm().expect("this session has one");
         assert!(runs(real) && runs(std::process::id()) && !runs(0xFFFF_FFF0));
+        // (its window is only on the user's own desktop)
+        assert!(by_window().is_none_or(|p| p == real));
         // the first look is no news
         assert_eq!((round(), SEEN.load(SeqCst)), (0, real));
-        let mut other = std::process::Command::new("cmd").args(["/c", "pause"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).spawn().unwrap();
-        take_for_dwm(other.id());
         assert_eq!(round(), 0);
-        other.kill().unwrap();
-        other.wait().unwrap();
-        let id = other.id();
-        drop(other);
-        // Windows, or a watcher, may hold on to it for a moment
-        let t = Instant::now();
-        while runs(id) && t.elapsed() < Duration::from_secs(5) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        take_for_dwm(0xFFFF_FFF0);
         assert_eq!((round(), SEEN.load(SeqCst), round()), (1, real, 1));
-        // somebody holds on to the old one: the list tells
-        take_for_dwm(std::process::id());
-        assert_eq!(round(), 1);
+        // without its window: the list is read once, then a process that still runs is no news, one that ended is
+        assert_eq!(by_number(real), Some(real));
+        assert_eq!(by_number(std::process::id()), None);
+        assert_eq!(by_number(0xFFFF_FFF0), Some(real));
+        // somebody holds on to the old one: the list tells, a little later
         *LISTED.lock().unwrap() = Instant::now().checked_sub(LIST_AGAIN);
-        assert_eq!((round(), SEEN.load(SeqCst)), (2, real));
+        assert_eq!((by_number(std::process::id()), by_number(std::process::id())), (Some(real), None));
         let t = Instant::now();
-        for _ in 0..50 {
-            dwm().unwrap();
+        for _ in 0..1000 {
+            _ = by_window();
         }
-        eprintln!("one look at the list: {:?}, at the number: {:?}", t.elapsed() / 50, { let t = Instant::now(); (0..1000).for_each(|_| _ = runs(real)); t.elapsed() / 1000 });
+        eprintln!("one look for the window: {:?}", t.elapsed() / 1000);
     }
 }
