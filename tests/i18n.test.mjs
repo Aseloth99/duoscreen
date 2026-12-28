@@ -182,8 +182,8 @@ test("the virtual screen card names the buttons it tells the user to press", () 
 
 test("every text key the UI asks for exists in both languages", () => {
   const used = new Set();
-  // (hues.ts: its keys are icon names)
-  for (const f of files(join(root, "src"), [".svelte", ".ts"]).filter((f) => basename(f) !== "hues.ts")) {
+  // (hues.ts: its keys are icon names; pagekeys.ts: keys of the keyboard)
+  for (const f of files(join(root, "src"), [".svelte", ".ts"]).filter((f) => !["hues.ts", "pagekeys.ts"].includes(basename(f)))) {
     const src = readFileSync(f, "utf8");
     for (const m of src.matchAll(/\b(?:tr|trf|t\(\s*\w+(?:\.\w+)*\s*,)\s*\(?\s*"(\w+)"/g)) used.add(m[1]);
     for (const m of src.matchAll(/\bkey:\s*"(\w+)"/g)) used.add(m[1]);

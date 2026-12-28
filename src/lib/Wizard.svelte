@@ -112,7 +112,7 @@
   {#if step !== "role" || role !== "none"}
     <footer>
       {#if i > 0}
-        <button class="btn" onclick={() => (i = backFrom(i))}><Icon name="back" size={14} /> {tr("wizBack")}</button>
+        <button class="btn" data-back onclick={() => (i = backFrom(i))}><Icon name="back" size={14} /> {tr("wizBack")}</button>
       {:else}
         <span></span>
       {/if}

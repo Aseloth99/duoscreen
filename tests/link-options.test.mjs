@@ -206,7 +206,7 @@ test("setup wizard: every step after the first has Geri to the step before, the 
   // role step no longer jumps ahead by itself (Geri from pairing would bounce straight back) and shows the role kept
   const w = read("src/lib/Wizard.svelte");
   assert.doesNotMatch(w, /disabled=\{i <= 1\}/);
-  assert.match(w, /\{#if i > 0\}\s*<button class="btn" onclick=\{\(\) => \(i = backFrom\(i\)\)\}/);
+  assert.match(w, /\{#if i > 0\}\s*<button class="btn" data-back onclick=\{\(\) => \(i = backFrom\(i\)\)\}/);
   assert.doesNotMatch(w, /\$effect\(\(\) => \{\s*if \(step === "role"/);
   assert.match(w, /<Welcome selected=\{role\} onpicked=\{picked\} \/>/);
   assert.match(read("src/lib/Welcome.svelte"), /onpicked\?\.\(\)/);

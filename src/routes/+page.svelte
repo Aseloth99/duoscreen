@@ -15,11 +15,12 @@
   import { tr } from "#lib/tr.ts";
   import { applyLook } from "#lib/prefs.ts";
   import { calm } from "#lib/calm.ts";
-  import { noBrowserMenu } from "#lib/pagekeys.ts";
+  import { mouseBack, noBrowserMenu } from "#lib/pagekeys.ts";
 
   onMount(() => {
     calm();
     noBrowserMenu();
+    mouseBack();
     // Dev only (vite + mock, for screenshots): open a view / section straight from the URL.
     if (import.meta.env.DEV && !("__TAURI_INTERNALS__" in window)) {
       const q = new URLSearchParams(window.location.search);

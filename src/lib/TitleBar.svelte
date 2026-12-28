@@ -42,7 +42,7 @@
 
 <header class="bar" onmousedown={drag} ondblclick={maximize} role="presentation">
   {#if onBack}
-    <button class="icon-btn" {@attach tip(() => tr("back"))} aria-label={tr("back")} onclick={onBack}>
+    <button class="icon-btn" {@attach tip(() => tr("back"))} aria-label={tr("back")} data-back onclick={onBack}>
       <Icon name="back" />
     </button>
     <h1 class="title">{title}</h1>

@@ -1,18 +1,21 @@
 <script lang="ts">
   import { frame, tipState } from "./tip.svelte";
+  import { tipText, tipTop } from "./tiptext";
 
   // centred on its element, but never over the window's edge
   let width = $state(0);
-  const left = $derived.by(() => {
+  let height = $state(0);
+  const at = $derived.by(() => {
     const f = frame();
     const half = width / 2 + 8;
-    return Math.round(Math.max(f.left + half, Math.min(tipState.x, f.right - half)));
+    const left = Math.max(f.left + half, Math.min(tipState.x, f.right - half)) - width / 2;
+    return { left: Math.round(left), top: Math.round(tipTop(tipState, height, { top: f.top + 8, bottom: f.bottom - 8 }, 6)) };
   });
 </script>
 
 {#if tipState.show && tipState.text}
-  <div class={["tip", { below: tipState.below }]} style:left="{left}px" style:top="{tipState.y}px" bind:offsetWidth={width} role="tooltip">
-    {tipState.text}
+  <div class="tip" style:left="{at.left}px" style:top="{at.top}px" bind:offsetWidth={width} bind:offsetHeight={height} role="tooltip">
+    {tipText(tipState.text)}
   </div>
 {/if}
 
@@ -21,7 +24,10 @@
     position: fixed;
     z-index: 100;
     width: max-content;
-    max-width: 300px;
+    max-width: min(300px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    overflow: hidden;
+    box-sizing: border-box;
     padding: 6px 10px;
     border-radius: 9px;
     font-size: 12px;
@@ -35,11 +41,8 @@
     );
     animation: appear 0.12s;
     pointer-events: none;
-    transform: translate(-50%, -100%);
     white-space: pre-line;
-  }
-  .tip.below {
-    transform: translate(-50%, 0);
+    overflow-wrap: anywhere;
   }
   @keyframes appear {
     from {

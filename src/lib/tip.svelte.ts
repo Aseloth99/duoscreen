@@ -4,7 +4,7 @@ import type { Attachment } from "svelte/attachments";
  * Tooltips drawn by the page (`{@attach tip(() => text)}`), not the browser's `title=`: WebView2 stopped showing title tooltips
  * in PulseTray (Nov 2026), so the family draws its own. One tooltip at a time, shown after a short hover.
  */
-export const tipState = $state({ text: "", x: 0, y: 0, below: true, show: false });
+export const tipState = $state({ text: "", x: 0, top: 0, bottom: 0, show: false });
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -16,8 +16,8 @@ export function frame(): DOMRect {
 function place(el: HTMLElement) {
   const r = el.getBoundingClientRect();
   tipState.x = r.left + r.width / 2;
-  tipState.below = r.bottom + 60 < frame().bottom;
-  tipState.y = Math.round(tipState.below ? r.bottom + 6 : r.top - 6);
+  tipState.top = r.top;
+  tipState.bottom = r.bottom;
 }
 
 /**
