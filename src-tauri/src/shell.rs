@@ -57,6 +57,10 @@ impl Shell for AppState {
         crate::quit(app);
     }
 
+    fn stays_ahead(&self) -> bool {
+        self.svc.stands_ahead()
+    }
+
     fn look(&self, window_visible: bool) -> tray::Look {
         crate::tray::look(&self.svc.state(), window_visible, self.update.offer().map(|o| o.version))
     }

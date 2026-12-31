@@ -16,8 +16,9 @@ use tauri::utils::config::WindowConfig;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSMICON};
 
+use crate::taskbar::{self, Mouse};
 use crate::window::set_webview_visible;
-use crate::{Shell, shell};
+use crate::{Shell, quick, shell};
 
 /// The menu window (tauri.conf.json). It hears `menu-state` whenever the state changed (also while the menu is hidden,
 /// so its size is known before it is shown) and `menu-shown` when it opens: the page starts fresh then (theme list
@@ -34,6 +35,8 @@ const MENU_GAP: f64 = 8.0;
 const TRIM_AFTER: Duration = Duration::from_secs(60);
 /// The pointer on the tray icon keeps the menu's web view awake this long (a right click may follow).
 const WARM_FOR: Duration = Duration::from_secs(20);
+/// A window that needed longer than this writes into the log what it waited for.
+const LATE: Duration = Duration::from_millis(700);
 
 /// The icon, one picture (PNG) per Windows small-icon size (100 %-300 % scaling), the smallest first. Windows gets the
 /// size it draws, so it never shrinks a big image into a blur.
@@ -180,6 +183,7 @@ fn settle<R: Runtime>(app: &AppHandle<R>, made: tauri::Result<WebviewWindow<R>>)
                 app_kit::log::tagged(s.dir(), "tray", &format!("menu window failed, using the native menu: {e}"));
             }
             MENU.custom.store(false, Ordering::SeqCst);
+            taskbar::leave_right_clicks();
             *lock(&MENU.pushed) = None;
             update(app);
         }
@@ -197,7 +201,10 @@ fn make_menu<R: Runtime>(app: &AppHandle<R>) {
         let h = app.clone();
         let _ = app.run_on_main_thread(move || {
             if let Some(made) = shell(&h).and_then(|s| s.make_menu(&h)) {
-                _ = made.as_ref().map(crate::clear::keep_window);
+                if let Ok(w) = &made {
+                    crate::clear::keep_window(w);
+                    taskbar::no_button(w);
+                }
                 settle(&h, made);
             }
         });
@@ -399,6 +406,7 @@ pub fn tray_menu_hide<R: Runtime>(app: AppHandle<R>, window: WebviewWindow<R>) {
 }
 
 fn act<R: Runtime>(app: &AppHandle<R>, id: &str, native: bool) {
+    quick::for_a_moment(app);
     if let Some(s) = shell(app) {
         s.act(app, id, native);
         // the Göster/Gizle label follows the window within a tick
@@ -445,36 +453,69 @@ fn icon(icons: &'static Icons) -> Option<Image<'static>> {
     Image::from_bytes(pick(icons, want)?).ok()
 }
 
+/// The icon was clicked, or the pointer moves over it.
+fn used<R: Runtime>(app: &AppHandle<R>, e: taskbar::Event) {
+    let custom = MENU.custom.load(Ordering::Relaxed);
+    let waited = e.when.elapsed();
+    match e.mouse {
+        Mouse::Over if custom => return warm_up(app),
+        Mouse::Left => {
+            quick::for_a_moment(app);
+            if let Some(s) = shell(app) {
+                s.show(app);
+            }
+        }
+        Mouse::Right if custom => {
+            quick::for_a_moment(app);
+            if let Some(at) = e.at.or(taskbar::last_place().map(taskbar::middle)) {
+                show_menu(app, at);
+            }
+        }
+        // (the native menu, when there is one, is opened by tray-icon)
+        _ => return,
+    }
+    let all = e.when.elapsed();
+    if all >= LATE
+        && let Some(s) = shell(app)
+    {
+        let what = if e.mouse == Mouse::Left { "window" } else { "menu" };
+        let text = format!("the {what} came {} ms after the click: waited {}, shown {}", all.as_millis(), waited.as_millis(), (all - waited).as_millis());
+        app_kit::log::tagged(s.dir(), "tray", &text);
+    }
+}
+
 /// Makes the icon; the menu's window was made before (`make_menu_from`) or is made when the pointer comes near.
 pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let custom = || MENU.custom.load(Ordering::Relaxed);
     let look = shell(app).map(|s| current(app, &*s));
     let mut b = TrayIconBuilder::with_id("main")
         .tooltip(look.as_ref().map_or(app_kit::app().name, |l| l.tooltip.as_str()))
         .show_menu_on_left_click(false)
-        .on_tray_icon_event(move |tray, e| match e {
-            TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } => {
-                if let Some(s) = shell(tray.app_handle()) {
-                    s.show(tray.app_handle());
-                }
-            }
-            // (with the native menu attached Windows opens that one by itself)
-            TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, position, .. } if custom() => {
-                show_menu(tray.app_handle(), (position.x, position.y));
-            }
-            TrayIconEvent::Enter { .. } | TrayIconEvent::Move { .. } if custom() => warm_up(tray.app_handle()),
-            _ => {}
+        // (`taskbar` takes the clicks first; these come only should tray-icon ever send them another way, and for the
+        // right button when the native menu is attached)
+        .on_tray_icon_event(|tray, e| {
+            let (mouse, at) = match e {
+                TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, position, .. } => (Mouse::Left, position),
+                TrayIconEvent::Click { button: MouseButton::Right, button_state: MouseButtonState::Up, position, .. } => (Mouse::Right, position),
+                TrayIconEvent::Enter { position, .. } | TrayIconEvent::Move { position, .. } => (Mouse::Over, position),
+                _ => return,
+            };
+            used(tray.app_handle(), taskbar::Event { mouse, when: Instant::now(), at: Some((at.x, at.y)) });
         })
         .on_menu_event(|app, e| act(app, e.id().as_ref(), true));
+    let mut picture = Default::default();
     if let Some(i) = look.as_ref().and_then(|l| icon(l.icons)).or_else(|| app.default_window_icon().cloned()) {
+        picture = (i.rgba().to_vec(), i.width());
         b = b.icon(i);
     }
+    let mut text = app_kit::app().name.to_owned();
     if let Some(l) = look {
+        text.clone_from(&l.tooltip);
         *lock(&MENU.tooltip) = l.tooltip;
         MENU.icons.store(l.icons.as_ptr() as usize, Ordering::Relaxed);
     }
-    b.build(app)?;
-    if !custom() {
+    let tray = b.build(app)?;
+    taskbar::take_over(app, &tray, picture, &text, used)?;
+    if !MENU.custom.load(Ordering::Relaxed) {
         update(app);
     }
     Ok(())
@@ -482,8 +523,8 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
 /// Something the icon or the menu shows may have changed: the tooltip and the picture follow, and so does the menu
 /// (the page hears about it even while hidden, so its size is right before it is shown; the native menu is rebuilt,
-/// cheap and only on changes). The icon belongs to the main thread, and only that one touches it here: another thread
-/// that waited for it with one of the locks below in its hand could freeze the app.
+/// cheap and only on changes). Only the main thread does it: another one that waited for that with one of the locks below
+/// in its hand could freeze the app.
 pub fn update<R: Runtime>(app: &AppHandle<R>) {
     let Some(s) = shell(app) else { return };
     let look = current(app, &*s);
@@ -496,12 +537,12 @@ fn show_look<R: Runtime>(app: &AppHandle<R>, look: Look) {
     if MENU.icons.swap(look.icons.as_ptr() as usize, Ordering::Relaxed) != look.icons.as_ptr() as usize
         && let Some(i) = icon(look.icons)
     {
-        let _ = tray.set_icon(Some(i));
+        taskbar::picture(i.rgba().to_vec(), i.width());
     }
     {
         let mut said = lock(&MENU.tooltip);
         if *said != look.tooltip {
-            let _ = tray.set_tooltip(Some(&look.tooltip));
+            taskbar::tip(&look.tooltip);
             said.clone_from(&look.tooltip);
         }
     }

@@ -6,6 +6,7 @@
 const HUES: Record<string, string> = {
   // what it is about
   file: "blue", text: "blue", clock: "blue", history: "blue", calendar: "blue", cpu: "blue", info: "blue", globe: "blue", language: "blue", search: "blue", list: "blue", sort: "blue", details: "blue",
+  home: "teal", disc: "violet", usb: "teal", wrench: "blue",
   folder: "orange", folderPlus: "orange", archive: "orange", key: "orange", bell: "orange",
   image: "green", camera: "green", crop: "green", resize: "green",
   video: "violet", slides: "violet", cut: "violet", window: "violet", squares: "violet", app: "violet", panel: "violet", print: "violet", grid: "violet", album: "violet", layers: "violet", tray: "violet",

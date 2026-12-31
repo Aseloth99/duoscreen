@@ -55,6 +55,6 @@ test("no window is made with the browser's own keys (F5 would load the page agai
   }
   assert.ok(made >= 3, `found ${made} windows`);
   // and a see-through one stays it when Windows draws the desktop anew
-  assert.match(shared("app-shell/src/window.rs"), /pub fn make[\s\S]{0,200}cfg\.transparent[\s\S]{0,60}clear::keep_window/);
+  assert.match(shared("app-shell/src/window.rs"), /pub fn make<[\s\S]{0,500}cfg\.transparent[\s\S]{0,60}clear::keep_window/);
   assert.match(shared("app-shell/src/window.rs"), /WebviewWindowBuilder::from_config\(app, cfg\)\?\.browser_accelerator_keys\(cfg!\(debug_assertions\)\)/);
 });

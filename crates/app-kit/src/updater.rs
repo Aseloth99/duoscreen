@@ -424,7 +424,13 @@ fn looks_like_exe(head: &[u8]) -> bool {
 }
 
 fn package_path() -> PathBuf {
-    std::env::temp_dir().join(format!("{}_Update.pkg", crate::app().name))
+    package_path_for(crate::app().env("HOME"))
+}
+
+/// A copy started with `SAMPLEAPP_HOME` keeps its download there: its clean-up at the start must not take away what
+/// the SampleApp installed on the same PC has downloaded and holds ready.
+fn package_path_for(home: Option<std::ffi::OsString>) -> PathBuf {
+    home.map_or_else(std::env::temp_dir, PathBuf::from).join(format!("{}_Update.pkg", crate::app().name))
 }
 
 /// A download (or half of one) that an earlier run left in %TEMP% (the app was quit while it waited for the session
@@ -982,6 +988,9 @@ mod tests {
         let real = keep_dir_for(None, Some(OsString::from(r"C:\Users\u\AppData\Local")));
         assert_eq!(real, Some(PathBuf::from(r"C:\Users\u\AppData\Local").join("SampleApp").join("update")));
         assert_eq!(keep_dir_for(None, None), None);
+        // the download, too: the test copy's clean-up once took away the one the installed app held ready
+        assert_eq!(package_path_for(Some(OsString::from(r"C:\t\fk"))), PathBuf::from(r"C:\t\fk").join("SampleApp_Update.pkg"));
+        assert_eq!(package_path_for(None), std::env::temp_dir().join("SampleApp_Update.pkg"));
     }
     use super::*;
     use serde_json::json;

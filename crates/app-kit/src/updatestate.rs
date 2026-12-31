@@ -126,6 +126,8 @@ struct Inner {
     install_now: bool,
     /// The user pressed "Install Now" while a session runs: install even though it ends the session.
     force: bool,
+    /// The download was gone before it could go in, and is fetched once more (see `next_step`).
+    again: bool,
     /// The user stopped the download, but the worker has not noticed yet (it may sit in a stalled read).
     cancelling: bool,
     /// The version the user said "Later" to (lib.rs keeps it in a file, so it survives a restart). The automatic mode
@@ -283,6 +285,7 @@ impl UpdateState {
             return Start::Joined;
         }
         g.job = true;
+        g.again = false;
         g.auto = !manual;
         self.cancel.store(false, Ordering::SeqCst);
         let have = g.pkg.as_ref().map(|p| &p.version) == g.offer.as_ref().map(|o| &o.version);
@@ -309,13 +312,19 @@ impl UpdateState {
 
     /// The worker asks what to do.
     pub fn next_step(&self, m: Moment) -> Step {
-        let g = self.lock();
+        let mut g = self.lock();
         // Put off by the user: an automatic job has nothing to do with this version any more.
         if !g.install_now && !g.cancelling && g.offer_declined() {
             return Step::Stop;
         }
         match (&g.offer, &g.pkg) {
             (None, _) => Step::Stop,
+            // It may wait for days, and %TEMP% gets cleaned: fetched again instead of failing. Only once per job: what
+            // takes it away every time (a virus scanner) must not make this an endless download.
+            (Some(o), Some(p)) if p.version == o.version && !g.again && !p.path.exists() => {
+                g.again = true;
+                Step::Download
+            }
             (Some(o), Some(p)) if p.version == o.version => {
                 let wanted = g.install_now || (g.auto && !m.window);
                 if g.force || (wanted && !m.session) {
@@ -689,6 +698,29 @@ mod tests {
         assert_eq!(s.next_step(QUIET), Step::Install);
         assert_eq!(s.begin_install().unwrap().version, "1.2.0");
         discard(s.begin_install());
+    }
+
+    #[test]
+    fn a_download_that_was_cleaned_away_while_it_waited_is_fetched_again_but_not_for_ever() {
+        for moment in [WINDOW, QUIET] {
+            let s = downloaded(false, "cleaned");
+            s.next_step(WINDOW);
+            let lose = |s: &UpdateState| std::fs::remove_file(&s.lock().pkg.as_ref().unwrap().path).unwrap();
+            lose(&s);
+            assert_eq!(s.next_step(moment), Step::Download, "not an error, and not only when it is wanted");
+            assert_eq!(s.begin_download().unwrap().version, "1.1.0");
+            assert_eq!(s.phase(), Phase::Downloading);
+            assert_eq!(s.finish_download(Ok(pkg("1.1.0", "cleaned2"))), Outcome::Ready);
+            assert_eq!(s.next_step(WINDOW), Step::Wait);
+            assert_eq!(s.next_step(QUIET), Step::Install);
+            // something takes it away every time: the install says so
+            lose(&s);
+            assert_eq!(s.next_step(QUIET), Step::Install);
+            s.install_failed("io".into());
+            // "Try Again" is a new job
+            assert_eq!(s.start(true), Start::Spawn);
+            assert_eq!(s.next_step(QUIET), Step::Download);
+        }
     }
 
     #[test]

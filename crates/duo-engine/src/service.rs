@@ -1028,9 +1028,14 @@ impl Service {
         found.and_then(|p| p.addr.parse().ok())
     }
 
-    fn apply_priority(&self) {
+    /// "Yüksek Öncelik" holds now: the process stands above the ordinary ones.
+    pub fn stands_ahead(&self) -> bool {
         let s = self.settings();
-        duo_media::sched::set_process_priority(s.role == Role::Sender && s.high_priority);
+        s.role == Role::Sender && s.high_priority
+    }
+
+    fn apply_priority(&self) {
+        duo_media::sched::set_process_priority(self.stands_ahead());
     }
 
     // ------------------------------------------------------------------ roles

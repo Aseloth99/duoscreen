@@ -1,6 +1,7 @@
 //! The Tauri side of what the desktop apps share: the tray icon and its menu window (`tray`), the main window's own
 //! buttons and the way it hides (`window`), the notice at the bottom right (`toast`), the update that offers and
-//! installs itself (`update`), what keeps the windows see-through (`clear`) and what happens right at the start and the end of the process (`start`).
+//! installs itself (`update`), what keeps the windows see-through (`clear`), what lets nothing wait for the taskbar
+//! (`taskbar`) or behind busier programs (`quick`) and what happens right at the start and the end of the process (`start`).
 //!
 //! The app's state answers the questions of `Shell` and is managed twice: as itself, and as `Arc<dyn Shell>`.
 use std::path::Path;
@@ -11,7 +12,9 @@ use app_kit::updatestate::Moment;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow, Wry};
 
 pub mod clear;
+pub mod quick;
 pub mod start;
+pub mod taskbar;
 pub mod toast;
 pub mod tray;
 pub mod update;
@@ -41,6 +44,11 @@ pub trait Shell<R: Runtime = Wry>: Send + Sync + 'static {
     fn act(&self, _app: &AppHandle<R>, _id: &str, _native: bool) {}
     /// Something the emitter compares may have changed without the state's version changing (the window was shown).
     fn kick(&self) {}
+
+    /// The app itself wants its process above the ordinary programs now: `quick` leaves it there.
+    fn stays_ahead(&self) -> bool {
+        false
+    }
 
     fn window_visible(&self, app: &AppHandle<R>) -> bool {
         window::visible(app)
