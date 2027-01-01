@@ -478,25 +478,40 @@ impl DriverModes for VddDriver {
         // written next to nothing of the driver's: a temp copy, moved in by the elevated step
         let tmp = std::env::temp_dir().join(format!("duoscreen-vdd-{}.tmp", std::process::id()));
         std::fs::write(&tmp, new.as_bytes())?;
-        let args = elevated_args(&tmp, &file, &dev.instance_id);
-        let r = run_elevated("cmd.exe", &args);
+        let windows = system_folder()?;
+        let args = elevated_args(&windows, &tmp, &file, &dev.instance_id);
+        let r = run_elevated(&windows, "cmd.exe", &args);
         let _ = std::fs::remove_file(&tmp);
         r?;
         Ok(true)
     }
 }
 
-/// `cmd /c copy /y "<tmp>" "<file>" && pnputil /restart-device "<instance>"`: the one elevated step.
-pub fn elevated_args(tmp: &std::path::Path, file: &std::path::Path, instance: &str) -> String {
-    format!("/d /c copy /y \"{}\" \"{}\" >nul && pnputil /restart-device \"{}\"", tmp.display(), file.display(), instance)
+/// `cmd /c copy /y "<tmp>" "<file>" && "<windows>\pnputil.exe" /restart-device "<instance>"`: the one elevated step.
+pub fn elevated_args(windows: &std::path::Path, tmp: &std::path::Path, file: &std::path::Path, instance: &str) -> String {
+    format!("/d /c copy /y \"{}\" \"{}\" >nul && \"{}\" /restart-device \"{}\"", tmp.display(), file.display(), windows.join("pnputil.exe").display(), instance)
 }
 
-/// Runs `exe args` as administrator (UAC) and waits for it.
-fn run_elevated(exe: &str, args: &str) -> Result<()> {
+/// Windows' own programs (C:\Windows\System32), asked of Windows: the environment can be changed by any program.
+fn system_folder() -> Result<std::path::PathBuf> {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    // SAFETY: the call writes at most the buffer's length.
+    let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    if n == 0 || n >= buf.len() {
+        bail!("no system folder");
+    }
+    Ok(String::from_utf16_lossy(&buf[..n]).into())
+}
+
+/// Runs Windows' own `<windows>\<exe> args` as administrator (UAC) and waits for it. By its whole path and in its own folder:
+/// a bare "cmd.exe" would be looked for where DuoScreen was started first (Downloads), and run with every right.
+fn run_elevated(windows: &std::path::Path, exe: &str, args: &str) -> Result<()> {
     use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
     use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NO_CONSOLE, SHELLEXECUTEINFOW};
     let verb: Vec<u16> = "runas".encode_utf16().chain(Some(0)).collect();
-    let file: Vec<u16> = exe.encode_utf16().chain(Some(0)).collect();
+    let wide = |p: &std::path::Path| -> Vec<u16> { std::os::windows::ffi::OsStrExt::encode_wide(p.as_os_str()).chain(Some(0)).collect() };
+    let (file, folder) = (wide(&windows.join(exe)), wide(windows));
     let params: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
@@ -504,6 +519,7 @@ fn run_elevated(exe: &str, args: &str) -> Result<()> {
         lpVerb: windows::core::PCWSTR(verb.as_ptr()),
         lpFile: windows::core::PCWSTR(file.as_ptr()),
         lpParameters: windows::core::PCWSTR(params.as_ptr()),
+        lpDirectory: windows::core::PCWSTR(folder.as_ptr()),
         nShow: 0,
         ..Default::default()
     };
@@ -990,8 +1006,19 @@ mod tests {
 
     #[test]
     fn the_elevated_step_and_the_driver_found_here() {
-        let a = elevated_args(std::path::Path::new("C:\\T\\x.tmp"), std::path::Path::new("C:\\IddSampleDriver\\option.txt"), "ROOT\\UNKNOWN\\0000");
-        assert_eq!(a, "/d /c copy /y \"C:\\T\\x.tmp\" \"C:\\IddSampleDriver\\option.txt\" >nul && pnputil /restart-device \"ROOT\\UNKNOWN\\0000\"");
+        let windows = system_folder().unwrap();
+        assert!(windows.join("cmd.exe").is_file() && windows.join("pnputil.exe").is_file());
+        let a = elevated_args(std::path::Path::new("C:\\Windows\\System32"), std::path::Path::new("C:\\T\\x.tmp"), std::path::Path::new("C:\\IddSampleDriver\\option.txt"), "ROOT\\UNKNOWN\\0000");
+        assert_eq!(a, "/d /c copy /y \"C:\\T\\x.tmp\" \"C:\\IddSampleDriver\\option.txt\" >nul && \"C:\\Windows\\System32\\pnputil.exe\" /restart-device \"ROOT\\UNKNOWN\\0000\"");
+        // the same line really runs (without the rights, and with a tool that only answers): the quotes survive cmd
+        let dir = std::env::temp_dir().join(format!("duo elevated {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a b.tmp"), "x").unwrap();
+        let line = elevated_args(&windows, &dir.join("a b.tmp"), &dir.join("c d.txt"), "ROOT").replace("pnputil.exe\" /restart-device", "where.exe\" /q");
+        let done = std::os::windows::process::CommandExt::raw_arg(&mut std::process::Command::new(windows.join("cmd.exe")), line.replace("\"ROOT\"", "\"cmd.exe\"")).status().unwrap();
+        let copied = std::fs::read_to_string(dir.join("c d.txt"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(done.success() && copied.unwrap() == "x");
         assert_eq!(driver_settings_file(DriverKind::IddSample).unwrap(), std::path::PathBuf::from("C:\\IddSampleDriver\\option.txt"));
         assert!(driver_settings_file(DriverKind::MttVdd).unwrap().ends_with("vdd_settings.xml"));
         assert_eq!(driver_file_change(DriverKind::Other, "1\n", Mode::new(1, 1, 1)), None);

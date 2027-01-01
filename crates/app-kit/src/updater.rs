@@ -25,6 +25,7 @@ use serde::Serialize;
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -731,8 +732,20 @@ fn guard(again: &[String]) -> bool {
     true
 }
 
+/// How the new version (or the one that came back) is started, where it is not to run with this process's rights.
+static STARTER: OnceLock<fn(&Path, &[String]) -> std::io::Result<()>> = OnceLock::new();
+
+/// An app that may run as administrator says how an ordinary process is started: nobody consented to more than the
+/// version that runs.
+pub fn start_with(starter: fn(&Path, &[String]) -> std::io::Result<()>) {
+    let _ = STARTER.set(starter);
+}
+
 /// Starts an exe that has nothing to do with this process's console.
 fn start(exe: &Path, args: &[String]) -> std::io::Result<()> {
+    if let Some(starter) = STARTER.get() {
+        return starter(exe, args);
+    }
     let mut cmd = std::process::Command::new(exe);
     cmd.args(args);
     #[cfg(windows)]
@@ -748,11 +761,15 @@ fn start(exe: &Path, args: &[String]) -> std::io::Result<()> {
 /// True for the first process of this app, as long as it lives.
 #[cfg(windows)]
 fn alone(identifier: &str) -> bool {
-    use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows::Win32::Foundation::{GetLastError, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::CreateMutexW;
     let name = windows::core::HSTRING::from(format!("{identifier}-start"));
     // SAFETY: a zero-terminated name; the handle stays open until the process ends, on purpose.
-    unsafe { CreateMutexW(None, false, &name).is_err() || GetLastError() != ERROR_ALREADY_EXISTS }
+    match unsafe { CreateMutexW(None, false, &name) } {
+        Ok(_) => unsafe { GetLastError() != ERROR_ALREADY_EXISTS },
+        // it is there and belongs to one that runs as administrator
+        Err(e) => e.code() != ERROR_ACCESS_DENIED.to_hresult(),
+    }
 }
 
 fn guard_at(exe: &Path, keep: Option<&Path>, version: &str) -> Guard {

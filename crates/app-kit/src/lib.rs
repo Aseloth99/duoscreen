@@ -1,7 +1,7 @@
 //! What the desktop apps share and nobody should have to fix five times: the self-update (`updater`, `updatestate`),
 //! the unattended install (`tektik`), the command line's JSON lines (`cli_io`), the announcement line
 //! (`remote_notice`), the start with Windows (`autostart`), its file dialogs (`dialogs`), its log
-//! (`log`) and the languages (`lang`). The parts that need Tauri are in the crate next door, app-shell.
+//! (`log`), where its libraries come from (`libraries`) and the languages (`lang`). The parts that need Tauri are in the crate next door, app-shell.
 //!
 //! An app says who it is once, at the top of its crate:
 //!
@@ -26,6 +26,7 @@ pub mod autostart;
 pub mod cli_io;
 pub mod dialogs;
 pub mod lang;
+pub mod libraries;
 pub mod log;
 pub mod procs;
 pub mod remote_notice;

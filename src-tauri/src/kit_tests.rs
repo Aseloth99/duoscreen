@@ -54,3 +54,12 @@ fn the_autostart_value_of_the_installed_copy_is_inside_the_install_folder() {
     assert!(tektik::inside(&value(&d.join("DuoScreen.exe")), d));
     assert!(!tektik::inside(&value(Path::new(r"C:\Users\İbrahim\Downloads\DuoScreen.exe")), d));
 }
+
+/// A `version.dll` or `dxgi.dll` lying beside the exe (Downloads) is not taken for Windows' own.
+#[test]
+fn libraries_come_from_windows_only() {
+    let main = include_str!("main.rs");
+    let first = main[main.find("fn main() {").expect("main()")..].lines().skip(1).map(str::trim).find(|l| !l.starts_with("//"));
+    assert_eq!(first, Some("app_kit::libraries::from_windows_only();"));
+    assert!(include_str!("../build.rs").contains("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800"));
+}
