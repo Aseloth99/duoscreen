@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use duo_core::config::Role;
 use duo_core::crypto::{format_sas, Identity};
-use duo_core::proto::Ctrl;
+use duo_core::proto::{Ctrl, BYE_AGAIN};
 use duo_core::trust::TrustStore;
 use crate::clock::now_us;
 
@@ -86,7 +86,8 @@ pub fn bye_key(reason: &str) -> (&'static str, bool) {
         "decoder" => ("errDecoder", false),
         // the receiver's user ended the session: the sender waits for its own user
         "closedByPeer" => ("peerClosed", false),
-        "stopped" | "quit" => ("", false),
+        // (BYE_AGAIN: the same session starts again at once with other settings)
+        "stopped" | "quit" | BYE_AGAIN => ("", false),
         _ => ("errUnknown", true),
     }
 }
@@ -110,6 +111,7 @@ pub fn wait_for<T>(
         }
         match sec.reader.poll() {
             Ok(Some(Ctrl::Bye { reason })) => {
+                sec.again = reason == BYE_AGAIN;
                 let (key, retry) = bye_key(&reason);
                 return Err(if key.is_empty() { End::Stopped } else { End::err(key, reason, retry) });
             }

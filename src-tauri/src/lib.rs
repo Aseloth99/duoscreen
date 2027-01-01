@@ -245,6 +245,12 @@ fn add_virtual_mode(app: S) -> Result<Value, String> {
     app.svc.add_virtual_mode()
 }
 
+/// "Ekranın Yeri": left, right, above or below this computer's primary monitor.
+#[tauri::command(async)]
+fn set_extend_side(app: S, side: duo_media::vdisplay::Side) -> Result<Value, String> {
+    app.svc.set_extend_side(side)
+}
+
 /// "Uyandır": Wake-on-LAN for a paired receiver that sleeps (local network broadcast). Returns the packets sent.
 #[tauri::command(async)]
 fn wake_device(app: S, id: String) -> Result<usize, String> {
@@ -396,6 +402,7 @@ pub fn run() {
             clear_session_history,
             wake_device,
             add_virtual_mode,
+            set_extend_side,
             test_link,
             code_new,
             code_join,

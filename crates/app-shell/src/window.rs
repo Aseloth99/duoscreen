@@ -53,6 +53,9 @@ pub fn make<R: Runtime>(app: &AppHandle<R>, cfg: &WindowConfig) -> tauri::Result
     }
     if cfg.transparent {
         crate::clear::keep_window(&w);
+        if cfg.resizable && !cfg.decorations {
+            crate::grip::keep_window(&w);
+        }
     }
     Ok(w)
 }

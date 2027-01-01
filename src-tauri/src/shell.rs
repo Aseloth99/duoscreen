@@ -49,7 +49,8 @@ impl Shell for AppState {
     /// Never while a session runs.
     fn moment(&self, window: bool) -> Moment {
         let st = self.svc.status();
-        Moment { session: session_busy(st.session().phase, st.pairing().active), window }
+        // (also between two sessions of one: a setting changed and the picture waits for the new one)
+        Moment { session: session_busy(st.session().phase, st.pairing().active) || self.svc.holds_picture(), window }
     }
 
     /// (A session that "Şimdi Kur" interrupted says goodbye to the other PC.)

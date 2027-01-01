@@ -1,6 +1,7 @@
 //! The Tauri side of what the desktop apps share: the tray icon and its menu window (`tray`), the main window's own
 //! buttons and the way it hides (`window`), the notice at the bottom right (`toast`), the update that offers and
-//! installs itself (`update`), what keeps the windows see-through (`clear`), what lets nothing wait for the taskbar
+//! installs itself (`update`), what keeps the windows see-through (`clear`) and where the main
+//! window is taken hold of to change its size (`grip`), what lets nothing wait for the taskbar
 //! (`taskbar`) or behind busier programs (`quick`) and what happens right at the start and the end of the process (`start`).
 //!
 //! The app's state answers the questions of `Shell` and is managed twice: as itself, and as `Arc<dyn Shell>`.
@@ -12,6 +13,7 @@ use app_kit::updatestate::Moment;
 use tauri::{AppHandle, Manager, Runtime, WebviewWindow, Wry};
 
 pub mod clear;
+pub mod grip;
 pub mod quick;
 pub mod start;
 pub mod taskbar;

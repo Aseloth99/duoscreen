@@ -35,6 +35,7 @@ export const COMMANDS = [
   "session_history",
   "wake_device",
   "add_virtual_mode",
+  "set_extend_side",
   "test_link",
   "code_new",
   "code_join",

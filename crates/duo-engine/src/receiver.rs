@@ -23,6 +23,7 @@ use duo_core::frame::{Assembler, AssemblerConfig, Event};
 use duo_core::link::{analyze_probe, ClockOffset, JitterEstimator, LossCounter, QueueDelay, RttEstimator};
 use duo_core::stages::Stages;
 use duo_core::proto::{
+    BYE_AGAIN,
     Codec, CodecSupport, Ctrl, DisplayInfo, InputEvent, Media, Nack, PeerCaps, ProbeResult, RemoteStats, Report, StreamConfig,
     F_PARITY, F_RETX, KEYREQ_DECODER,
 };
@@ -74,6 +75,34 @@ pub struct ReceiverOptions {
     pub digitizers: Option<(bool, bool)>,
     /// "Sesi Diğer Bilgisayarda Çal": where the sender's sound goes (tests: memory or nowhere, never the speakers).
     pub audio_out: crate::audio::AudioOut,
+    /// The settings as they are now: the ones a running session takes over without starting again ("Pilde Tasarruf").
+    /// None: `settings` for the whole session.
+    pub live: Option<Arc<dyn Fn() -> Settings + Send + Sync>>,
+}
+
+/// How long the last picture of a session that starts again waits for the new one (the new session, once it is
+/// there, has its own time limit).
+const HOLD_US: u64 = 8_000_000;
+/// ... and from the moment the new session has begun.
+const HOLD_CONNECTING_US: u64 = 12_000_000;
+/// ... and after an attempt that failed: the sender tries again after a second.
+const HOLD_RETRY_US: u64 = 4_000_000;
+/// The picture standing still this long gets a note saying why.
+const HOLD_NOTE_US: u64 = 900_000;
+
+/// The last picture of a session that starts again at once (a changed setting): its window stays open on its last
+/// frame until the new session's window opens on its first one, so the screen never goes black in between.
+pub(crate) struct HeldPicture {
+    shared: Arc<PresentShared>,
+    peer: String,
+    since: u64,
+    until: u64,
+}
+
+impl Drop for HeldPicture {
+    fn drop(&mut self) {
+        self.shared.request_stop();
+    }
 }
 
 /// The user closed the picture (Esc, or the window's close): remembered across sessions with no time limit, so a
@@ -104,9 +133,95 @@ pub struct ReceiverControl {
     pub hidden_by_user: Arc<Mutex<Option<HiddenByUser>>>,
     /// The user here ended the session: the sender is told so (it does not reconnect by itself).
     pub user_closed: AtomicBool,
+    /// A setting changed here that needs a new session: this one ends, the sender comes back at once.
+    pub coming_back: AtomicBool,
+    pub(crate) held: Arc<Mutex<Option<HeldPicture>>>,
+    /// The sender (its id) that is about to come back, until then (see [`ReceiverControl::expects`]).
+    pub(crate) expected: Mutex<Option<(String, u64)>>,
+    /// The user here ended the session; until then a session that only comes back (a changed setting: it may have been
+    /// on its way already) is refused, one the other user starts on purpose is not.
+    pub ended_until: AtomicU64,
     /// Present stats of the running session (once a second) or the last one (tests read them).
     pub last_present: Mutex<Option<present::PresentStats>>,
     pub last_counts: Mutex<RxCounts>,
+}
+
+impl ReceiverControl {
+    /// Keeps the picture of a session that starts again at once on the screen (see [`HeldPicture`]).
+    fn hold(&self, shared: Arc<PresentShared>, peer: &str) {
+        // (with control from here on, keys go nowhere meanwhile, as they went to the other PC before: an Esc meant for it
+        // must not close the picture now; Shift+Esc does)
+        let control = shared.input_on.load(Ordering::Relaxed);
+        shared.set_input(None);
+        shared.input_on.store(control, Ordering::Relaxed);
+        shared.files_on.store(false, Ordering::Relaxed);
+        let now = now_us();
+        if let Ok(mut h) = self.held.lock() {
+            *h = Some(HeldPicture { shared: shared.clone(), peer: peer.into(), since: now, until: now + HOLD_US });
+        }
+        let held = self.held.clone();
+        let _ = std::thread::Builder::new().name("duo-hold".into()).spawn(move || {
+            let mut noted = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(50));
+                let Ok(mut h) = held.lock() else { return };
+                let Some(x) = h.as_ref().filter(|x| Arc::ptr_eq(&x.shared, &shared)) else { return };
+                let now = now_us();
+                if now >= x.until {
+                    *h = None;
+                    return;
+                }
+                if !noted && now - x.since >= HOLD_NOTE_US {
+                    noted = true;
+                    shared.show_hint(vec![t("Ayar uygulanıyor…", "Applying the change…").into()], 60_000);
+                }
+            }
+        });
+    }
+
+    /// "Oturumu Bitir": also for the session that is on its way back.
+    pub fn end_for_good(&self) {
+        self.ended_until.store(now_us() + HOLD_US, Ordering::Relaxed);
+        self.let_go();
+    }
+
+    /// Between two sessions of one (a changed setting): the sender comes back within seconds.
+    pub fn expects(&self) -> bool {
+        self.expected.lock().is_ok_and(|e| e.as_ref().is_some_and(|e| now_us() < e.1))
+    }
+
+    /// The held picture is let go: the new one is there, or none will come.
+    pub fn let_go(&self) {
+        if let Ok(mut h) = self.held.lock() {
+            *h = None;
+        }
+    }
+
+    /// A session with `peer` begins (or failed and will be tried again): the held picture waits `us` from now.
+    /// False: none is held (another computer's, or none at all).
+    fn keep_held(&self, peer: &str, us: u64) -> bool {
+        let Ok(mut h) = self.held.lock() else { return false };
+        if h.as_ref().is_some_and(|x| x.peer != peer) {
+            *h = None;
+        }
+        match h.as_mut() {
+            Some(x) => {
+                x.until = now_us() + us;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The user pressed Esc on the held picture.
+    fn held_closed(&self) -> bool {
+        self.held.lock().is_ok_and(|h| h.as_ref().is_some_and(|x| x.shared.hidden.load(Ordering::Relaxed)))
+    }
+
+    /// A picture is held: the next session is about to begin (an update waits for the end of it too).
+    pub fn holds(&self) -> bool {
+        self.held.lock().is_ok_and(|h| h.is_some())
+    }
 }
 
 /// Counters of a receiver session (also used by the loopback check).
@@ -382,11 +497,13 @@ fn decode_queue_has_room(queued: usize, since_key_us: u64) -> bool {
 }
 
 /// Asks the present thread to close its window when dropped (any way out of the session).
-struct StopPresent(Arc<PresentShared>);
+struct StopPresent(Option<Arc<PresentShared>>);
 
 impl Drop for StopPresent {
     fn drop(&mut self) {
-        self.0.request_stop();
+        if let Some(p) = &self.0 {
+            p.request_stop();
+        }
     }
 }
 
@@ -593,6 +710,8 @@ impl Listener {
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         self.end_session();
+        // no session will come for a picture still held
+        self.shared.ctrl.let_go();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -601,6 +720,8 @@ impl Listener {
         while self.has_session() && now_us() - t0 < 5_000_000 {
             std::thread::sleep(Duration::from_millis(20));
         }
+        // (it may have begun to hold its picture only now)
+        self.shared.ctrl.let_go();
     }
 }
 
@@ -648,14 +769,47 @@ fn present_monitor(spec: &PresentSpec) -> (Option<duo_media::monitors::MonitorIn
 }
 
 /// One session after the handshake.
-pub fn run(ctx: &Ctx, opt: &ReceiverOptions, sec: Secured, ctrl: &ReceiverControl) -> End {
+pub fn run(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &ReceiverControl) -> End {
     duo_media::com_init();
-    // a press of "End Session" from before this session is not about this one
-    ctrl.user_closed.store(false, Ordering::Relaxed);
     let st = ctx.status.clone();
-    let end = match run_inner(ctx, opt, sec, ctrl) {
-        Ok(e) | Err(e) => e,
+    let peer = sec.peer.id();
+    // a press of "End Session" from before this session is not about this one (but see `ended_until`)
+    ctrl.user_closed.store(false, Ordering::Relaxed);
+    if let Ok(mut e) = ctrl.expected.lock() {
+        *e = None;
+    }
+    ctrl.coming_back.store(false, Ordering::Relaxed);
+    ctrl.keep_held(&peer, HOLD_CONNECTING_US);
+    let mut again = false;
+    let end = match run_inner(ctx, opt, &mut sec, ctrl, &mut again) {
+        Ok(e) => e,
+        Err(e) => {
+            // ended while it was being set up, with no goodbye yet: the sender must know whether to come back
+            if matches!(e, End::Stopped) {
+                let closed = ctrl.user_closed.swap(false, Ordering::Relaxed);
+                let mine = !closed && sec.peer_comes_back && ctrl.coming_back.swap(false, Ordering::Relaxed);
+                again = !closed && (mine || sec.again);
+                bye(&sec, if closed { "closedByPeer" } else if mine { BYE_AGAIN } else { "stopped" });
+                crate::channel::close_gracefully(&mut sec);
+            }
+            e
+        }
     };
+    if again && matches!(end, End::Stopped) {
+        if let Ok(mut x) = ctrl.expected.lock() {
+            *x = Some((peer.clone(), now_us() + HOLD_US));
+        }
+    }
+    // a picture held from the session before: a new attempt is still to come, or nothing any more
+    match &end {
+        End::Stopped if again => {
+            ctrl.keep_held(&peer, HOLD_US);
+        }
+        End::Error { retry: true, .. } => {
+            ctrl.keep_held(&peer, HOLD_RETRY_US);
+        }
+        _ => ctrl.let_go(),
+    }
     match &end {
         End::Stopped => st.reset(Phase::Idle),
         End::Error { key, detail, .. } => {
@@ -666,7 +820,8 @@ pub fn run(ctx: &Ctx, opt: &ReceiverOptions, sec: Secured, ctrl: &ReceiverContro
     end
 }
 
-fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &ReceiverControl) -> Result<End, End> {
+/// `again` is set when the session ended only to start again at once with other settings.
+fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, sec: &mut Secured, ctrl: &ReceiverControl, again: &mut bool) -> Result<End, End> {
     let st = &ctx.status;
     st.update_session(|s| {
         s.phase = Phase::Connecting;
@@ -677,12 +832,12 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
     });
     let internet = sec.path == crate::codelink::PathKind::Direct.key();
     if Role::from_code(sec.peer.role) != Role::Sender {
-        bye(&sec, "rejected");
-        crate::channel::close_gracefully(&mut sec);
+        bye(sec, "rejected");
+        crate::channel::close_gracefully(sec);
         return Err(End::err("errUnknown", t("karşıdaki bilgisayar paylaşım modunda değil", "the other computer is not set to share its screen"), false));
     }
     let want_pair = sec.peer.want_pair;
-    establish_trust(ctx, &mut sec, want_pair, true)?;
+    establish_trust(ctx, sec, want_pair, true)?;
     st.set_phase(Phase::Connecting);
     let (mon, display) = present_monitor(&opt.present);
     // what this PC's screen has (the sender says what it can play)
@@ -719,10 +874,12 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
         },
         want_width: want.0,
         want_height: want.1,
+        comes_back: true,
     };
     send(&sec.writer, &Ctrl::Caps(caps.clone())).map_err(End::net)?;
     let mut pending_shapes: Vec<duo_core::proto::CursorShape> = vec![];
-    let sender_caps = wait_for(&mut sec, ctx, Duration::from_secs(10), |m| if let Ctrl::Caps(c) = m { Some(c.clone()) } else { None }, |_| {})?;
+    let sender_caps = wait_for(sec, ctx, Duration::from_secs(10), |m| if let Ctrl::Caps(c) = m { Some(c.clone()) } else { None }, |_| {})?;
+    sec.peer_comes_back = sender_caps.comes_back;
     let clip_on = crate::clipshare::active(opt.settings.clipboard, &sender_caps);
     let files_on = crate::files::active(own_files, &sender_caps);
     // "Kablolu bağlantı": both sides wired at a gigabit or more: shorter waits for lost shards and the sound
@@ -732,7 +889,7 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
         Test(u32),
     }
     let next = wait_for(
-        &mut sec,
+        sec,
         ctx,
         Duration::from_secs(20),
         |m| match m {
@@ -751,11 +908,17 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
         // "Bağlantıyı Test Et" from the sharing computer: no picture, only the measurements
         Next::Test(seconds) => {
             // its outcome (or failure) is in the link test state; the main card goes back to waiting
-            let _ = crate::linktest::respond(ctx, &mut sec, seconds, opt.media_bind, opt.rx_loss.clone(), opt.rx_jitter_us);
-            crate::channel::close_gracefully(&mut sec);
+            let _ = crate::linktest::respond(ctx, sec, seconds, opt.media_bind, opt.rx_loss.clone(), opt.rx_jitter_us);
+            crate::channel::close_gracefully(sec);
             return Ok(End::Stopped);
         }
     };
+
+    // the user here ended this session a moment ago, and it only comes back for a changed setting
+    if sec.peer_comes_back && !offer.user_started && now_us() < ctrl.ended_until.load(Ordering::Relaxed) {
+        ctrl.user_closed.store(true, Ordering::Relaxed);
+        return Err(End::Stopped);
+    }
 
     // decoder, picture slots, presentation
     let g = match &mon {
@@ -796,6 +959,10 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
     let peer_id = sec.peer.id();
     let start_hidden = {
         let mut m = ctrl.hidden_by_user.lock().unwrap_or_else(|e| e.into_inner());
+        // ... also when the user closed the picture that was held for this one
+        if ctrl.held_closed() {
+            *m = Some(HiddenByUser { peer: peer_id.clone() });
+        }
         let keep = starts_hidden(m.as_ref(), &peer_id, offer.user_started);
         if !keep {
             // another sender, or the other user started sharing on purpose: the picture shows
@@ -822,7 +989,9 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
     };
     let presenter = present::spawn(g.clone(), target.clone(), pshared.clone()).map_err(|e| End::err("errDecoder", format!("{e:#}"), false))?;
     // an early error below (media port, the connection) must not leave the full-screen window behind
-    let _close_window = StopPresent(pshared.clone());
+    let mut close_window = StopPresent(Some(pshared.clone()));
+    // the picture of the session before this one (the same session with other settings) is still on the screen
+    let mut holding = ctrl.holds();
 
     // media socket (a code session's punched one: its packets go to the punched address from the start)
     let (sock, media_peer) = sec.media_socket(opt.media_bind, 0).map_err(|e| End::err("errPortInUse", format!("{e:#}"), false))?;
@@ -928,7 +1097,7 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
     let mut script_after = 2;
     // on a real window: which keys do what, for a few seconds when the picture opens (and again after Esc)
     let window = matches!(opt.present, PresentSpec::Window { .. });
-    if window && !start_hidden {
+    if window && !start_hidden && !holding {
         pshared.show_hint(hint(duo_core::lang::turkish()), HINT_MS);
     }
 
@@ -940,6 +1109,7 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
     let mut prev_present = present::PresentStats::default();
     // the sender's half of the delay (0 until it says so; versions before 1.3 never do)
     let mut sender_encode_ms = 0.0f64;
+    let mut battery_saver = opt.settings.battery_saver;
     let end: End = loop {
         if ctx.stopping() {
             break End::Stopped;
@@ -957,6 +1127,7 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
                 }
             }
             Ok(Some(Ctrl::Bye { reason })) | Ok(Some(Ctrl::StreamStop { reason })) => {
+                *again = reason == BYE_AGAIN;
                 let (key, retry) = bye_key(&reason);
                 break if key.is_empty() { End::Stopped } else { End::err(key, reason, retry) };
             }
@@ -985,6 +1156,17 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
         }
         if ctrl.hide.swap(false, Ordering::Relaxed) {
             pshared.hide();
+        }
+        if holding {
+            if ctrl.held_closed() {
+                // Esc on the old picture while this one was on its way: closed is closed
+                pshared.hide();
+            }
+            // this session's picture is there (or is not wanted): the old one goes from behind it
+            if ctrl.held_closed() || pshared.hidden.load(Ordering::Relaxed) || pshared.stats.lock().is_ok_and(|s| s.presented > 0) {
+                ctrl.let_go();
+                holding = false;
+            }
         }
         // the sender pauses while the picture is closed (no capture, no encoding, no video on the network)
         let h = pshared.hidden.load(Ordering::Relaxed);
@@ -1120,7 +1302,10 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
             audio_ctl.jitter_us.store(sec1.jitter_us, Ordering::Relaxed);
             // "Pilde Tasarruf": a low battery (or Windows' battery saver) asks the sender for 30 fps and a moderate
             // bitrate; plugged in (or the battery back above 40 %) for the full picture again
-            let cap = battery.update(opt.settings.battery_saver, duo_media::sched::power_reading());
+            if let Some(live) = &opt.live {
+                battery_saver = live().battery_saver;
+            }
+            let cap = battery.update(battery_saver, duo_media::sched::power_reading());
             let save_power = cap.is_some();
             st.update_session(|s| {
                 s.power_saving = if save_power { "local".into() } else { String::new() };
@@ -1158,7 +1343,21 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
     drop(xfer);
     pshared.set_input(None);
     join_bounded(input, 1_000);
-    pshared.request_stop();
+    // a changed setting, here or there: the same session starts again at once, and the picture stays until then
+    let mine = matches!(end, End::Stopped) && sender_caps.comes_back && !ctrl.user_closed.load(Ordering::Relaxed) && ctrl.coming_back.swap(false, Ordering::Relaxed);
+    *again = (*again || mine) && !ctrl.user_closed.load(Ordering::Relaxed);
+    let keep = *again
+        && presenter.as_ref().is_some_and(|p| !p.is_finished())
+        && !pshared.hidden.load(Ordering::Relaxed)
+        && pshared.stats.lock().is_ok_and(|s| s.presented > 0);
+    if keep {
+        ctrl.hold(pshared.clone(), &peer_id);
+        close_window.0 = None;
+        // its thread ends by itself when the picture is let go
+        presenter = None;
+    } else {
+        pshared.request_stop();
+    }
     // a closed picture stays closed for the sessions that come back by themselves; "Oturumu Bitir" here forgets it
     // (the sender then waits for its user, and that is a new start)
     if ctrl.user_closed.load(Ordering::Relaxed) {
@@ -1167,15 +1366,15 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, mut sec: Secured, ctrl: &Receiver
         }
     }
     match &end {
-        End::Stopped if ctrl.user_closed.swap(false, Ordering::Relaxed) => bye(&sec, "closedByPeer"),
-        End::Stopped => bye(&sec, "stopped"),
-        End::Error { key: "errDecoder", .. } => bye(&sec, "decoder"),
+        End::Stopped if ctrl.user_closed.swap(false, Ordering::Relaxed) => bye(sec, "closedByPeer"),
+        End::Stopped => bye(sec, if mine { BYE_AGAIN } else { "stopped" }),
+        End::Error { key: "errDecoder", .. } => bye(sec, "decoder"),
         // said, so the sender's "Son Oturumlar" shows why (a closed connection alone reads as a network error)
-        End::Error { key: "errTimeout", .. } => bye(&sec, "timeout"),
+        End::Error { key: "errTimeout", .. } => bye(sec, "timeout"),
         _ => {}
     }
     duo_media::sched::keep_awake(false);
-    crate::channel::close_gracefully(&mut sec);
+    crate::channel::close_gracefully(sec);
     join_bounded(Some(media), 2_000);
     join_bounded(audio, 1_000);
     join_bounded(Some(decoder), 3_000);

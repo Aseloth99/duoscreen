@@ -355,6 +355,7 @@ mod tests {
             gpu: String::new(),
             snapshot: None,
             audio_out: crate::audio::AudioOut::Off,
+            live: None,
         };
         let mut listener = Listener::start(SocketAddr::new(lo, port), ctx_r.clone(), Arc::new(move || ropt.clone()), Arc::new(ReceiverControl::default()), Arc::new(|_| {})).unwrap();
         let steps = Mutex::new(vec![]);
@@ -430,6 +431,7 @@ mod tests {
             gpu: String::new(),
             snapshot: None,
             audio_out: crate::audio::AudioOut::Off,
+            live: None,
         };
         let mut l = Listener::start(SocketAddr::new(lo, 39643), ctx_r, Arc::new(move || ropt.clone()), Arc::new(ReceiverControl::default()), Arc::new(|_| {})).unwrap();
         let r = run(&ctx_s, SocketAddr::new(lo, 39643), &TestOptions { seconds: 3, bind_ip: Some(lo), rx_loss: None }, &|_| {});

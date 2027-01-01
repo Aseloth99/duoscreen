@@ -152,6 +152,115 @@ fn pair_share_stop_reconnect_and_receiver_ends() {
     assert_eq!(rx.state()["linkTest"]["result"]["grade"], r["grade"]);
     assert_eq!(rx.state()["linkTest"]["running"], false);
     wait("streaming after the test", 20, || phase(&tx) == "streaming" && phase(&rx) == "streaming");
+
+    // settings a running session takes over: the very same session goes on, with the new bitrate cap
+    let since = |s: &Service| s.state()["session"]["since"].clone();
+    wait("a picture", 10, || rx.present_stats().is_some_and(|p| p.presented > 0));
+    let (same_r, same_t, n) = (since(&rx), since(&tx), tx.session_history().len());
+    let mut st = tx.settings();
+    st.max_bitrate_mbps = 8;
+    st.fec = duo_core::config::FecPref::High;
+    st.high_priority = !st.high_priority;
+    st.battery_saver = !st.battery_saver;
+    tx.save_settings(st);
+    let mut st = rx.settings();
+    st.battery_saver = !st.battery_saver;
+    rx.save_settings(st);
+    wait("the new bitrate cap and error correction", 6, || {
+        let l = tx.state()["link"].clone();
+        l["targetMbps"].as_f64().is_some_and(|m| m > 0.0 && m <= 8.01) && l["fecPct"].as_f64().is_some_and(|f| f >= 15.0)
+    });
+    assert_eq!((since(&rx), since(&tx), tx.session_history().len()), (same_r, same_t, n), "no new session");
+    assert!(!rx.holds_picture());
+
+    // settings that need a new session: the last picture stays on the other screen until the new one is there
+    // (automatic connection is off: the sender comes back for the change all the same)
+    type Change = (&'static str, bool, fn(&mut duo_core::config::Settings));
+    let changes: [Change; 3] = [
+        ("the sender's frame rate", true, |s| s.max_fps = 30),
+        ("the receiver's clipboard", false, |s| s.clipboard = !s.clipboard),
+        ("the sender's frame rate back", true, |s| s.max_fps = 60),
+    ];
+    for (what, on_sender, change) in changes {
+        let svc = if on_sender { &tx } else { &rx };
+        wait("a picture before the change", 10, || phase(&rx) == "streaming" && rx.present_stats().is_some_and(|p| p.presented > 0) && !rx.holds_picture());
+        let before = since(&rx);
+        let mut st = svc.settings();
+        change(&mut st);
+        let t0 = Instant::now();
+        svc.save_settings(st);
+        wait(what, 10, || rx.holds_picture());
+        let (t_held, mut t_new) = (t0.elapsed(), None);
+        // held without a break until the new session shows a picture of its own
+        while rx.holds_picture() {
+            assert!(t0.elapsed() < Duration::from_secs(8), "{what}: the picture is still held: {}", rx.state()["session"]);
+            if t_new.is_none() && since(&rx) != before && phase(&rx) == "streaming" {
+                t_new = Some(t0.elapsed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let t_free = t0.elapsed();
+        eprintln!("{what}: held after {t_held:?}, new session after {t_new:?}, its picture after {t_free:?}");
+        assert!(phase(&rx) == "streaming" && since(&rx) != before, "{what}: let go before the new picture: {}", rx.state()["session"]);
+        assert!(t_free < Duration::from_secs(4), "{what}: {t_free:?}");
+    }
+    // a second change while the session is on its way back (an impatient hand in Settings), here or there, at any moment
+    // of it: it comes back all the same, with both changes (automatic connection is still off)
+    for (i, ms) in [0u64, 15, 40, 90, 160, 220, 260, 300, 340, 380, 430, 520, 650].into_iter().enumerate() {
+        for second_on_sender in [true, false] {
+            wait("a picture before the changes", 10, || phase(&rx) == "streaming" && rx.present_stats().is_some_and(|p| p.presented > 0) && !rx.holds_picture());
+            let fps = if i % 2 == 0 { 30 } else { 60 };
+            let mut st = tx.settings();
+            st.max_fps = fps;
+            st.allow_input = !st.allow_input;
+            tx.save_settings(st);
+            std::thread::sleep(Duration::from_millis(ms));
+            let svc = if second_on_sender { &tx } else { &rx };
+            let mut st = svc.settings();
+            st.clipboard = !st.clipboard;
+            svc.save_settings(st);
+            let t0 = Instant::now();
+            // streaming with its own picture, and staying so
+            let mut good = 0;
+            while good < 8 {
+                let ok = phase(&rx) == "streaming" && phase(&tx) == "streaming" && !rx.holds_picture() && rx.present_stats().is_some_and(|p| p.presented > 0);
+                good = if ok { good + 1 } else { 0 };
+                assert!(
+                    t0.elapsed() < Duration::from_secs(7),
+                    "the second change after {ms} ms (sender: {second_on_sender}): {} / {}, held: {}",
+                    tx.state()["session"],
+                    rx.state()["session"],
+                    rx.holds_picture()
+                );
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        }
+    }
+    // the receiver's user ends it while it is on its way back: it stays ended, and nothing stays on the screen
+    for ms in [20u64, 120, 230, 300, 450] {
+        let mut st = tx.settings();
+        st.allow_input = !st.allow_input;
+        tx.save_settings(st);
+        std::thread::sleep(Duration::from_millis(ms));
+        rx.disconnect();
+        let t0 = Instant::now();
+        while rx.holds_picture() || phase(&rx) != "idle" || phase(&tx) != "idle" {
+            assert!(t0.elapsed() < Duration::from_secs(6), "ended after {ms} ms: {} / {}, held: {}", tx.state()["session"], rx.state()["session"], rx.holds_picture());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!((phase(&rx), phase(&tx)), ("idle".into(), "idle".into()), "stays ended ({ms} ms)");
+        tx.connect_device(&id);
+        wait("streaming after the end", 20, || phase(&tx) == "streaming" && phase(&rx) == "streaming");
+        wait("with a picture", 10, || rx.present_stats().is_some_and(|p| p.presented > 0) && !rx.holds_picture());
+    }
+    // a real end is none of these: nothing stays on the screen
+    wait("a picture", 10, || rx.present_stats().is_some_and(|p| p.presented > 0));
+    tx.disconnect();
+    wait("the receiver is idle", 10, || phase(&rx) == "idle");
+    assert!(!rx.holds_picture(), "stopped for good");
+    tx.connect_device(&id);
+    wait("streaming once more", 20, || phase(&tx) == "streaming" && phase(&rx) == "streaming");
     let mut st = tx.settings();
     st.auto_connect = true;
     tx.save_settings(st);
@@ -193,7 +302,7 @@ fn pair_share_stop_reconnect_and_receiver_ends() {
     };
     let before = since(&rx);
     let mut st = rx.settings();
-    st.battery_saver = !st.battery_saver;
+    st.clipboard = !st.clipboard;
     rx.save_settings(st);
     restarted("a new session (receiver setting)", before);
     wait("it starts with the picture closed", 5, || hidden(&rx) && phase(&tx) == "paused");
@@ -217,7 +326,7 @@ fn pair_share_stop_reconnect_and_receiver_ends() {
     wait("open again", 10, || !hidden(&rx) && phase(&tx) == "streaming");
     let before = since(&rx);
     let mut st = rx.settings();
-    st.battery_saver = !st.battery_saver;
+    st.clipboard = !st.clipboard;
     rx.save_settings(st);
     restarted("another new session", before);
     wait("the sender streams", 10, || phase(&tx) == "streaming");

@@ -10,6 +10,7 @@
   import { tip } from "./tip.svelte";
   import { store } from "./store.svelte";
   import { call } from "./backend";
+  import ScreenPlace from "./ScreenPlace.svelte";
 
   let { hint = "", actions }: { hint?: string; actions?: Snippet } = $props();
 
@@ -40,6 +41,15 @@
   /** How the two computers reach each other ("Kodla Bağlan" or the network). */
   const PATH_KEY: Record<Exclude<SessionPath, "">, Key> = { lan: "pathLan", codeLocal: "pathCodeLocal", codeDirect: "pathCodeDirect" };
   const pres = $derived(app.presentation);
+  /** Extending: where the other screen stands is chosen here, and its own size added when the driver does not offer it. */
+  const extending = $derived(role === "sender" && live && s.sourceVirtual && !!app.extend);
+  const ext = $derived(app.extend);
+  let adding = $state(false);
+  async function addMode() {
+    adding = true;
+    await store.run("add_virtual_mode");
+    adding = false;
+  }
   async function openQuiet() {
     try {
       await call("open_windows_settings", { page: "quiet" });
@@ -177,6 +187,25 @@
     {#if s.codecNote}
       <p class="note hint"><Icon name="info" size={13} /> <span>{tx(s.codecNote)}</span></p>
     {/if}
+    {#if extending && ext.wanted && !ext.exact && ext.width > 0}
+      {@const want = { w: ext.wanted.width, h: ext.wanted.height }}
+      <p class="note hint">
+        <Icon name="info" size={13} />
+        <span
+          >{trf("addModeShort", want)}
+          <button class="link-btn inline" onclick={addMode} disabled={adding} {@attach tip(() => trf("addModeHint", { ...want, cw: ext.width, ch: ext.height }))}>{trf("addMode", want)}</button></span
+        >
+      </p>
+    {/if}
+    {#if extending}
+      <div class="place">
+        <div class="ptext">
+          <b>{tr("placeTitle")}</b>
+          <small class="muted">{tr("placeHint")}</small>
+        </div>
+        <ScreenPlace />
+      </div>
+    {/if}
   {/if}
 
   {#if actions}
@@ -296,6 +325,22 @@
     padding: 0;
     font-size: 12px;
     color: var(--accent-text);
+  }
+  .link-btn.inline {
+    display: inline;
+    font-weight: 600;
+  }
+  .place {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .ptext {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
   }
   .present-open {
     margin-left: 6px;

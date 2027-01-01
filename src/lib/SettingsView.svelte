@@ -7,6 +7,7 @@
   import LinkTest from "./LinkTest.svelte";
   import LookCard from "./LookCard.svelte";
   import MonitorPicker from "./MonitorPicker.svelte";
+  import ScreenPlace from "./ScreenPlace.svelte";
   import SettingsFrame from "./SettingsFrame.svelte";
   import Switch from "./Switch.svelte";
   import UpdateCard from "./UpdateCard.svelte";
@@ -221,6 +222,10 @@
               {#if addable && ext.wanted}
                 <button class="btn" onclick={addMode} disabled={adding}>{trf("addMode", { w: ext.wanted.width, h: ext.wanted.height })}</button>
               {/if}
+            </div>
+            <div class="row">
+              <div class="lbl"><b>{tr("placeTitle")}</b><small>{tr("placeHint")}</small></div>
+              <ScreenPlace />
             </div>
           {/if}
         {:else}

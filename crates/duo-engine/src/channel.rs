@@ -228,6 +228,10 @@ pub struct Secured {
     pub path: &'static str,
     /// A code session's punched media socket (None: the media socket is opened on the configured port).
     pub media_path: Option<Arc<PunchedMedia>>,
+    /// The other side said goodbye only to start again at once (`BYE_AGAIN`), before the session was running.
+    pub again: bool,
+    /// It knows that goodbye (`PeerCaps::comes_back`; false until its capabilities are here).
+    pub peer_comes_back: bool,
 }
 
 impl Secured {
@@ -262,7 +266,7 @@ fn finish(est: Established, mut stream: CtrlStream) -> Result<Secured> {
     let media_send = Arc::new(MediaSealer::new(keys.media_send, sid));
     let media_recv = MediaOpener::new(keys.media_recv, sid);
     let peer = PeerInfo { public: peer_public, name: peer_name, role: peer_role, busy: peer_busy, want_pair };
-    Ok(Secured { peer, writer, reader, media_send, media_recv, sas, session_id: sid, peer_addr, stream, path: "lan", media_path: None })
+    Ok(Secured { peer, writer, reader, media_send, media_recv, sas, session_id: sid, peer_addr, stream, path: "lan", media_path: None, again: false, peer_comes_back: false })
 }
 
 /// Ends the control connection without losing the last message: half-close (our FIN goes after `Bye`), then

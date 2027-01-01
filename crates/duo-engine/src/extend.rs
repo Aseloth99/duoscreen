@@ -3,6 +3,8 @@
 //!
 //! - Start: off -> turned on (right of the primary monitor, or where the user put it last time), in the mode
 //!   nearest to the receiver's screen; already on (the user's own doing) -> used as it is, never touched.
+//! - "Ekranın Yeri": left, right, above or below the primary monitor, on the user's click, at once and from then on
+//!   ([`Extend::move_to`]). Moving it in Windows' own settings is noticed and remembered just the same.
 //! - End: "Durdur", the receiver's user ending it, a role change, quitting -> off at once; a dropped connection ->
 //!   off after [`GRACE_US`] unless a session is back by then. A paused session (Esc on the receiver) is a running
 //!   session: the monitor stays.
@@ -11,7 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use duo_media::vdisplay::{self, find_virtual, place, plan_attach, plan_detach, DisplayApi, DriverModes, Mode, VirtualTarget};
+use duo_media::vdisplay::{self, find_virtual, place, place_on, plan_attach, plan_detach, side_of, DeskRect, DisplayApi, DriverModes, Mode, Side, VirtualTarget};
 use serde::{Deserialize, Serialize};
 
 /// A dropped connection keeps the virtual display this long for the reconnection.
@@ -28,6 +30,9 @@ pub struct Memo {
     pub monitor: String,
     /// Where it was on the desktop the last time (the primary monitor at 0,0), to put it there again.
     pub position: Option<(i32, i32)>,
+    /// On which side of the primary monitor the user has it: for when `position` no longer fits (it comes back in
+    /// another size, a monitor went), and the choice made while it is off.
+    pub side: Option<Side>,
 }
 
 impl Memo {
@@ -63,7 +68,7 @@ pub fn release_due(release_at: Option<u64>, now: u64, live: bool) -> bool {
 }
 
 /// What the status card and Settings show.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ExtendStatus {
     pub attached_by_app: bool,
@@ -75,6 +80,14 @@ pub struct ExtendStatus {
     /// Settings offers "Çözünürlüğü Ekle": the driver is told to offer it, see [`Extend::add_mode`]).
     pub wanted: Option<Mode>,
     pub exact: bool,
+    /// "Ekranın Yeri": where it stands now, or will the next time.
+    pub side: Side,
+}
+
+impl Default for ExtendStatus {
+    fn default() -> Self {
+        ExtendStatus { attached_by_app: false, width: 0, height: 0, error: String::new(), wanted: None, exact: false, side: Side::Right }
+    }
 }
 
 /// The virtual display found and on the desktop for a session.
@@ -87,6 +100,8 @@ pub struct Prepared {
 
 struct State {
     memo: Memo,
+    /// Windows refused the place the display was to have: where it put it is not the user's choice.
+    refused: bool,
     release_at: Option<u64>,
     status: ExtendStatus,
 }
@@ -103,7 +118,10 @@ impl Extend {
     pub fn new(api: Arc<dyn DisplayApi>, driver: Arc<dyn DriverModes>, dir: &Path) -> Extend {
         let file = dir.join(FILE);
         let memo = Memo::load(&file);
-        Extend { api, driver, file, st: Mutex::new(State { memo, release_at: None, status: ExtendStatus::default() }) }
+        // (a note of before "Ekranın Yeri": only the last position, the side is read off it)
+        let side = memo.side.or_else(|| memo.position.and_then(|(x, y)| api.query().ok().and_then(|t| side_at(&t, x, y)))).unwrap_or(Side::Right);
+        let status = ExtendStatus { side, ..Default::default() };
+        Extend { api, driver, file, st: Mutex::new(State { memo, refused: false, release_at: None, status }) }
     }
 
     pub fn status(&self) -> ExtendStatus {
@@ -133,15 +151,63 @@ impl Extend {
     pub fn prepare(&self, want: Option<Mode>) -> Result<Prepared, String> {
         let mut st = self.st.lock().map_err(|_| "lock".to_string())?;
         st.release_at = None;
+        st.refused = false;
         let r = self.prepare_locked(&mut st, want);
+        let side = st.status.side;
         let exact = |m: Mode| want.is_some_and(|w| (w.width, w.height) == (m.width, m.height));
         match &r {
             Ok(p) => {
-                st.status = ExtendStatus { attached_by_app: p.attached_by_app, width: p.mode.width, height: p.mode.height, error: String::new(), wanted: want, exact: exact(p.mode) }
+                st.status = ExtendStatus { attached_by_app: p.attached_by_app, width: p.mode.width, height: p.mode.height, error: String::new(), wanted: want, exact: exact(p.mode), side }
             }
-            Err(e) => st.status = ExtendStatus { error: e.clone(), wanted: want, ..Default::default() },
+            Err(e) => st.status = ExtendStatus { error: e.clone(), wanted: want, side, ..Default::default() },
         }
+        Self::look(&mut st, self.api.query().ok().as_ref());
         r
+    }
+
+    /// "Ekranın Yeri": the virtual display goes to that side of the primary monitor, now if it is on (also one the user
+    /// turned on: this is their click) and every time it comes on from now on.
+    pub fn move_to(&self, side: Side) -> Result<(), String> {
+        let mut st = self.st.lock().map_err(|_| "lock".to_string())?;
+        let t = self.api.query().map_err(|e| format!("{e:#}"))?;
+        let mut position = None;
+        if let Some((p, r)) = t.active_virtual().and_then(|p| Some((p, p.rect?))) {
+            if (r.x, r.y) == (0, 0) {
+                // (the primary monitor is where the desktop begins: Windows would have to make another one primary)
+                return Err(duo_core::lang::t(
+                    "sanal ekran şu an Windows'un ana ekranı; önce Windows'un ekran ayarlarında başka bir ekranı ana ekran yapın",
+                    "the virtual screen is Windows' main display now; make another one the main display in Windows' display settings first",
+                )
+                .into());
+            }
+            let to = place_on(&others(&t), (r.w, r.h), side);
+            if to != (r.x, r.y) {
+                self.api.set_mode(&p.gdi_name, Mode::new(r.w, r.h, p.hz), to).map_err(|e| format!("{e:#}"))?;
+            }
+            position = Some(to);
+        }
+        st.refused = false;
+        st.memo.position = position;
+        st.memo.side = Some(side);
+        st.status.side = side;
+        st.memo.save(&self.file).map_err(|e| e.to_string())
+    }
+
+    /// Where the virtual display stands now: the user may have moved it in Windows' own settings.
+    pub fn look_again(&self) {
+        let t = self.api.query().ok();
+        if let Ok(mut st) = self.st.lock() {
+            Self::look(&mut st, t.as_ref());
+        }
+    }
+
+    fn look(st: &mut State, t: Option<&vdisplay::Topology>) {
+        let Some(r) = t.and_then(|t| t.active_virtual()).and_then(|p| p.rect).filter(|_| !st.refused) else { return };
+        if let Some(side) = t.and_then(|t| side_of(&others(t), r)) {
+            st.status.side = side;
+            st.memo.side = Some(side);
+            st.memo.position = Some((r.x, r.y));
+        }
     }
 
     /// "Çözünürlüğü Ekle" (the user's action, between sessions or before the next one): the driver is told to offer
@@ -167,9 +233,9 @@ impl Extend {
                 // resized)
                 let target = want.filter(|_| st.memo.attached_by_app).and_then(|w| vdisplay::choose_mode(&self.api.modes(&p.gdi_name), w));
                 if let Some(m) = target.filter(|m| (m.width, m.height) != (cur.width, cur.height) || (m.hz != cur.hz && m.hz > 0)) {
-                    let others: Vec<_> = t.paths.iter().filter(|q| q.active && !q.virtual_target).filter_map(|q| q.rect).collect();
-                    // where it is now, if the new size still fits there
-                    let pos = place(&others, (m.width, m.height), Some((r.x, r.y)));
+                    // where it is now, if the new size still fits there, else on the same side
+                    let others = others(&t);
+                    let pos = place(&others, (m.width, m.height), Some((r.x, r.y)), side_of(&others, r).unwrap_or(st.status.side));
                     if self.api.set_mode(&p.gdi_name, m, pos).is_ok() {
                         return Ok(Prepared { monitor: p.monitor_path.clone(), mode: m, attached_by_app: true });
                     }
@@ -206,11 +272,10 @@ impl Extend {
         let mode = want
             .and_then(|w| vdisplay::choose_mode(&offered, w))
             .unwrap_or(Mode::new(cur.w, cur.h, p.hz));
-        let others: Vec<_> = t2.paths.iter().filter(|q| q.active && !q.virtual_target).filter_map(|q| q.rect).collect();
-        let pos = place(&others, (mode.width, mode.height), st.memo.position);
+        let pos = place(&others(&t2), (mode.width, mode.height), st.memo.position, st.status.side);
         if (mode.width, mode.height, cur.x, cur.y) != (cur.w, cur.h, pos.0, pos.1) || (mode.hz != p.hz && mode.hz > 0) {
             // a mode it refuses still leaves a working (Windows-chosen) one
-            let _ = self.api.set_mode(&p.gdi_name, mode, pos);
+            st.refused = self.api.set_mode(&p.gdi_name, mode, pos).is_err();
         }
         Ok(Prepared { monitor: p.monitor_path.clone(), mode, attached_by_app: true })
     }
@@ -251,21 +316,31 @@ impl Extend {
         if let Some(p) = t.active_virtual() {
             let r = p.rect.unwrap_or_default();
             // where the user left it, for the next time
-            st.memo.position = Some((r.x, r.y));
+            Self::look(st, Some(&t));
             self.api.park_pointer(r);
             self.api.apply(&t, &plan_detach(&t)).map_err(|e| format!("{e:#}"))?;
             self.api.rescue_windows();
         }
         st.memo.attached_by_app = false;
-        st.status = ExtendStatus { wanted: st.status.wanted, exact: st.status.exact, ..Default::default() };
+        st.status = ExtendStatus { wanted: st.status.wanted, exact: st.status.exact, side: st.status.side, ..Default::default() };
         st.memo.save(&self.file).map_err(|e| e.to_string())
     }
+}
+
+/// The monitors that are on, without the virtual one.
+fn others(t: &vdisplay::Topology) -> Vec<DeskRect> {
+    t.paths.iter().filter(|q| q.active && !q.virtual_target).filter_map(|q| q.rect).collect()
+}
+
+/// The side a virtual display with its corner at `x`, `y` stood on (its size is not known any more: one pixel does).
+fn side_at(t: &vdisplay::Topology, x: i32, y: i32) -> Option<Side> {
+    side_of(&others(t), DeskRect { x, y, w: 1, h: 1 })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use duo_media::vdisplay::{ConfigPlan, DeskRect, PathView, Topology, NO_MODE};
+    use duo_media::vdisplay::{ConfigPlan, PathView, Topology, NO_MODE};
 
     /// The display setup in memory: applying a plan turns paths on and off like Windows would.
     #[derive(Debug)]
@@ -273,6 +348,8 @@ mod tests {
         t: Mutex<Topology>,
         log: Mutex<Vec<String>>,
         modes: Vec<Mode>,
+        /// Windows refuses a new mode or place.
+        refuses: std::sync::atomic::AtomicBool,
     }
 
     impl Fake {
@@ -309,7 +386,7 @@ mod tests {
                 paths[1].active = true;
                 paths[1].rect = Some(DeskRect { x: -1920, y: 0, w: 1920, h: 1080 });
             }
-            Fake { t: Mutex::new(Topology::fake(paths, 2)), log: Mutex::new(vec![]), modes: vec![Mode::new(1920, 1080, 60), Mode::new(2560, 1440, 60), Mode::new(2560, 1440, 120)] }
+            Fake { t: Mutex::new(Topology::fake(paths, 2)), log: Mutex::new(vec![]), modes: vec![Mode::new(1920, 1080, 60), Mode::new(2560, 1440, 60), Mode::new(2560, 1440, 120)], refuses: Default::default() }
         }
         fn log(&self) -> Vec<String> {
             self.log.lock().unwrap().clone()
@@ -343,6 +420,7 @@ mod tests {
             Ok(())
         }
         fn set_mode(&self, gdi: &str, mode: Mode, pos: (i32, i32)) -> anyhow::Result<()> {
+            anyhow::ensure!(!self.refuses.load(std::sync::atomic::Ordering::Relaxed), "refused");
             let mut t = self.t.lock().unwrap();
             if let Some(p) = t.paths.iter_mut().find(|p| p.active && p.gdi_name == gdi) {
                 p.rect = Some(DeskRect { x: pos.0, y: pos.1, w: mode.width, h: mode.height });
@@ -456,7 +534,7 @@ mod tests {
     fn a_crash_left_it_on_and_the_next_start_takes_it_off() {
         let d = dir("c");
         let fake = Arc::new(Fake::new(true));
-        Memo { attached_by_app: true, monitor: "LNX".into(), position: Some((-1920, 0)) }.save(&d.join(FILE)).unwrap();
+        Memo { attached_by_app: true, monitor: "LNX".into(), position: Some((-1920, 0)), ..Default::default() }.save(&d.join(FILE)).unwrap();
         let x = Extend::new(fake.clone(), Arc::new(vdisplay::OfferedModesOnly), &d);
         x.recover();
         assert_eq!(fake.on(), None);
@@ -470,6 +548,87 @@ mod tests {
         Extend::new(fake2.clone(), Arc::new(vdisplay::OfferedModesOnly), &d).recover();
         assert!(fake2.log().is_empty());
         assert!(!Memo::load(&d.join(FILE)).attached_by_app);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_users_side_now_and_every_time() {
+        let d = dir("f");
+        let fake = Arc::new(Fake::new(false));
+        let x = Extend::new(fake.clone(), Arc::new(vdisplay::OfferedModesOnly), &d);
+        assert_eq!(x.status().side, Side::Right, "never chosen");
+        // chosen while it is off: nothing changes on the desktop, the next session has it there
+        x.move_to(Side::Left).unwrap();
+        assert!(fake.log().is_empty());
+        x.prepare(Some(Mode::new(1920, 1080, 60))).unwrap();
+        assert_eq!(fake.on(), Some(DeskRect { x: -1920, y: 0, w: 1920, h: 1080 }));
+        assert_eq!(x.status().side, Side::Left);
+        // while it is on: moved at once, its size and rate kept; the same side again changes nothing
+        x.move_to(Side::Above).unwrap();
+        assert_eq!(fake.log().last().map(String::as_str), Some("mode 1920x1080@60 at 0,-1080"));
+        let n = fake.log().len();
+        x.move_to(Side::Above).unwrap();
+        assert_eq!(fake.log().len(), n);
+        // the receiver wants another size: bigger, and still above (it does not jump to the right)
+        x.prepare(Some(Mode::new(2560, 1440, 60))).unwrap();
+        assert_eq!(fake.on(), Some(DeskRect { x: 0, y: -1440, w: 2560, h: 1440 }));
+        // dragged to the left in Windows' settings: noticed, and a new start of the program still knows it
+        fake.set_mode("\\\\.\\DISPLAY2", Mode::new(2560, 1440, 60), (-2560, 200)).unwrap();
+        x.look_again();
+        assert_eq!(x.status().side, Side::Left);
+        x.session_ended(0, true);
+        x.tick(1, false);
+        assert_eq!((fake.on(), x.status().side), (None, Side::Left));
+        let y = Extend::new(fake.clone(), Arc::new(vdisplay::OfferedModesOnly), &d);
+        assert_eq!(y.status().side, Side::Left);
+        y.prepare(Some(Mode::new(2560, 1440, 60))).unwrap();
+        assert_eq!(fake.on(), Some(DeskRect { x: -2560, y: 200, w: 2560, h: 1440 }), "exactly where it was");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_place_changed_or_refused_by_windows() {
+        let d = dir("h");
+        let fake = Arc::new(Fake::new(false));
+        let x = Extend::new(fake.clone(), Arc::new(vdisplay::OfferedModesOnly), &d);
+        x.move_to(Side::Left).unwrap();
+        // refused: it works where Windows put it, and that is not taken for the user's wish
+        fake.refuses.store(true, std::sync::atomic::Ordering::Relaxed);
+        x.prepare(Some(Mode::new(1920, 1080, 60))).unwrap();
+        assert_eq!(fake.on().map(|r| r.x), Some(3440));
+        x.look_again();
+        assert_eq!(x.status().side, Side::Left);
+        x.release_now();
+        fake.refuses.store(false, std::sync::atomic::Ordering::Relaxed);
+        x.prepare(Some(Mode::new(1920, 1080, 60))).unwrap();
+        assert_eq!((fake.on().map(|r| r.x), x.status().side), (Some(-1920), Side::Left));
+        // put above in Windows' settings, then turned off there too: the next session has it above, as the page says
+        fake.set_mode("\\\\.\\DISPLAY2", Mode::new(1920, 1080, 60), (300, -1080)).unwrap();
+        x.look_again();
+        let off = fake.query().unwrap();
+        fake.apply(&off, &plan_detach(&off)).unwrap();
+        x.prepare(Some(Mode::new(1920, 1080, 60))).unwrap();
+        assert_eq!((fake.on().map(|r| (r.x, r.y)), x.status().side), (Some((300, -1080)), Side::Above));
+        // it is Windows' main display: moving it would make another one the main display, so that is not done
+        for (gdi, pos) in [("\\\\.\\DISPLAY1", (1920, 0)), ("\\\\.\\DISPLAY2", (0, 0))] {
+            fake.set_mode(gdi, Mode::new(1920, 1080, 60), pos).unwrap();
+        }
+        let n = fake.log().len();
+        assert!(x.move_to(Side::Right).is_err());
+        assert_eq!((fake.log().len(), x.status().side), (n, Side::Above));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_note_of_an_older_version_still_tells_the_side() {
+        let d = dir("g");
+        std::fs::write(d.join(FILE), br#"{"attachedByApp": false, "monitor": "LNX", "position": [-3440, 0]}"#).unwrap();
+        let fake = Arc::new(Fake::new(false));
+        let x = Extend::new(fake.clone(), Arc::new(vdisplay::OfferedModesOnly), &d);
+        assert_eq!(x.status().side, Side::Left);
+        // it was wider then: on the left again, not on the right
+        x.prepare(Some(Mode::new(2560, 1440, 60))).unwrap();
+        assert_eq!(fake.on(), Some(DeskRect { x: -2560, y: 0, w: 2560, h: 1440 }));
         let _ = std::fs::remove_dir_all(&d);
     }
 

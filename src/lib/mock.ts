@@ -7,7 +7,7 @@
  * `&code=shown|searching|trying|connected|failed|expired` (the code card in that state; "connected" streams over a
  * direct path).
  */
-import type { Accent, AppState, CodeLink, LinkStats, LinkTestResult, Monitor, Peer, Session, SessionRecord, Settings, TrustedDevice, UpdateStatus } from "./api";
+import type { Accent, AppState, CodeLink, ExtendSide, LinkStats, LinkTestResult, Monitor, Peer, Session, SessionRecord, Settings, TrustedDevice, UpdateStatus } from "./api";
 import type { Backend, Command } from "./backend";
 import { ACCENTS } from "./prefs";
 import { menuStateFrom } from "./traymenu";
@@ -234,7 +234,7 @@ export function sceneState(scene: Scene, now: number): AppState {
     autostartActive: true,
     virtualDisplay: { state: "on", driver: "Virtual Display Driver by MTT", monitor: "Virtual Display Driver" },
     displayMode: "extend",
-    extend: { attachedByApp: true, width: 2560, height: 1440, error: "", wanted: { width: 2880, height: 1620, hz: 60 }, exact: false },
+    extend: { attachedByApp: true, width: 2560, height: 1440, error: "", wanted: { width: 2880, height: 1620, hz: 60 }, exact: false, side: "left" },
     networks: [{ name: "Ev-5G", category: "private" }],
     hotkeyActive: true,
     hotkeyTaken: false,
@@ -437,7 +437,7 @@ export function virtualOff(s: AppState, how: "off" | "none") {
     s.monitors = s.monitors.filter((m) => !m.virtual);
     // with a driver "auto" still extends (the monitor goes on for the session); without one it mirrors
     s.displayMode = how === "off" ? "extend" : "mirror";
-    s.extend = { attachedByApp: false, width: 0, height: 0, error: "", wanted: null, exact: false };
+    s.extend = { attachedByApp: false, width: 0, height: 0, error: "", wanted: null, exact: false, side: "right" };
     if (s.session.phase === "streaming" && how === "none")
       s.session = { ...s.session, sourceName: s.monitors[0]?.name ?? "", sourceVirtual: false, sourceWidth: 2560, sourceHeight: 1440, width: 2560, height: 1440 };
   }
@@ -870,6 +870,9 @@ export function createMock(search: string): Backend {
       stopTransfer();
       seq += 1;
       state.files = { ...state.files, active: null, last: { incoming: a.incoming, ok: false, name: a.name, items: a.items, files: a.doneFiles, bytes: a.bytes, reason: "fileErrCancelled", at: Date.now(), seq } };
+    },
+    set_extend_side: (a) => {
+      state.extend = { ...state.extend, side: a.side as ExtendSide };
     },
     add_virtual_mode: () => {
       // the driver offers the receiver's size now; the session starts again on it

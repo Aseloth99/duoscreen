@@ -193,7 +193,7 @@ fn display(args: &[String]) -> Result<()> {
                     }
                     let m = mode.unwrap_or(want);
                     let others = t.desktop();
-                    let pos = place(&others, (m.width, m.height), memo.position);
+                    let pos = place(&others, (m.width, m.height), memo.position, memo.side.unwrap_or(Side::Right));
                     println!("2) Kip: {}x{} @{} Hz, konum ({},{}) (birincil ekranın sağı ya da kullanıcının son yeri)", m.width, m.height, m.hz, pos.0, pos.1);
                     println!("Diğer ekranlara ve birincil seçimine dokunulmaz. Hiçbir şey değiştirilmedi.");
                 }

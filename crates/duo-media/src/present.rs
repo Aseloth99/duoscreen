@@ -732,6 +732,9 @@ impl Renderer {
 /// How long an opening picture waits for a fresh frame before the window shows anyway. The sender makes a keyframe
 /// at once when the picture opens (Resume), so on a working link it is there in a small part of this.
 pub const SHOW_WAIT_US: u64 = 1_000_000;
+/// The same for a picture that has no frame at all yet (a new session): there is nothing to open on but black, and
+/// the connection's measurements and the first keyframe can take longer than a second on a slow link.
+pub const FIRST_WAIT_US: u64 = 10_000_000;
 
 /// The full-screen picture opens on a picture, never on black: a show (a new session, "Görüntüyü Yeniden Aç", the
 /// tray, Ctrl+Alt+D) keeps the window hidden until a frame decoded after the request is there, or `SHOW_WAIT_US`
@@ -746,7 +749,7 @@ pub struct ShowGate {
 impl ShowGate {
     /// The picture should open; `seq` = the frame counter now (0 = no frame yet).
     pub fn request(&mut self, seq: u64, now: u64) {
-        self.waiting = Some((seq, now + SHOW_WAIT_US));
+        self.waiting = Some((seq, now + if seq == 0 { FIRST_WAIT_US } else { SHOW_WAIT_US }));
     }
 
     /// Closed again before it opened (Esc right after the show).
@@ -1308,6 +1311,8 @@ fn run(g: Arc<Gfx>, target: Target, shared: &Arc<PresentShared>) -> Result<Optio
     let mut last_draw_us = 0u64;
     let mut last_new_us = 0u64;
     let mut late = duo_core::stages::LateWatch::default();
+    // the picture was drawn before its window showed: once more, now that Windows composes it
+    let mut again = false;
     let frame_seq = || shared.slots.lock().ok().and_then(|s| s.as_ref().map(|s| s.seq())).unwrap_or(0);
     // a new window opens on its first frame (unless the session starts with the picture closed)
     let mut gate = ShowGate::default();
@@ -1356,6 +1361,7 @@ fn run(g: Arc<Gfx>, target: Target, shared: &Arc<PresentShared>) -> Result<Optio
             gate.cancel();
             continue;
         }
+        let mut opening = false;
         if gate.waiting() {
             let Some(on_frame) = gate.poll(frame_seq(), now_us()) else { continue };
             if let Ok(mut st) = shared.stats.lock() {
@@ -1365,16 +1371,8 @@ fn run(g: Arc<Gfx>, target: Target, shared: &Arc<PresentShared>) -> Result<Optio
                     st.opened_without_frame += 1;
                 }
             }
-            if let Some(s) = &swap {
-                unsafe {
-                    let _ = ShowWindow(s.hwnd, SW_SHOW);
-                    let _ = SetForegroundWindow(s.hwnd);
-                }
-                if let Ok(mut p) = s.ctx.pointer.lock() {
-                    p.shown(now_us());
-                }
-            }
-            // drawn in this same round, right after the window appears
+            // drawn in this same round, and the window appears right after it: with its picture, not a black blink
+            opening = true;
             last_seq = u64::MAX;
         }
         // this PC's own pointer goes away over the picture after a while without moving (like a video player)
@@ -1396,7 +1394,7 @@ fn run(g: Arc<Gfx>, target: Target, shared: &Arc<PresentShared>) -> Result<Optio
         let overlay = shared.overlay_state();
         // toggled, or new numbers while shown
         let overlay_changed = overlay.0 != last_overlay.0 || (overlay.0 && overlay.1 != last_overlay.1);
-        if !new_frame && !cursor_moved && !overlay_changed {
+        if !new_frame && !cursor_moved && !overlay_changed && !again {
             continue;
         }
         if overlay_changed {
@@ -1407,7 +1405,7 @@ fn run(g: Arc<Gfx>, target: Target, shared: &Arc<PresentShared>) -> Result<Optio
             }
         }
         // a pointer-only change is drawn at most every 4 ms (a 1000 Hz mouse must not mean 1000 frames/s)
-        if !new_frame && now_us().saturating_sub(last_draw_us) < 4_000 {
+        if !new_frame && !again && now_us().saturating_sub(last_draw_us) < 4_000 {
             std::thread::sleep(std::time::Duration::from_millis(2));
             shared.wake();
             continue;
@@ -1450,6 +1448,18 @@ fn run(g: Arc<Gfx>, target: Target, shared: &Arc<PresentShared>) -> Result<Optio
             }
         } else {
             unsafe { g.ctx.Flush() };
+        }
+        again = false;
+        if let Some(s) = swap.as_ref().filter(|_| opening) {
+            unsafe {
+                let _ = ShowWindow(s.hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(s.hwnd);
+            }
+            if let Ok(mut p) = s.ctx.pointer.lock() {
+                p.shown(now_us());
+            }
+            again = true;
+            shared.wake();
         }
         let t = now_us();
         last_draw_us = t;
@@ -1603,15 +1613,72 @@ mod tests {
         g.request(8, 0);
         assert_eq!(g.poll(8, SHOW_WAIT_US - 1), None);
         assert_eq!(g.poll(8, SHOW_WAIT_US), Some(false));
-        // a new session: no frame at all yet
+        // a new session: no frame at all yet, and nothing to open on but black: a longer wait
         g.request(0, 0);
         assert_eq!(g.poll(0, 10), None);
-        assert_eq!(g.poll(1, 20), Some(true));
+        assert_eq!(g.poll(0, SHOW_WAIT_US * 3), None);
+        assert_eq!(g.poll(1, SHOW_WAIT_US * 3), Some(true));
+        g.request(0, 0);
+        assert_eq!(g.poll(0, FIRST_WAIT_US), Some(false));
         // closed again before it opened
         g.request(3, 0);
         g.cancel();
         assert_eq!(g.poll(4, 10), None);
         const { assert!(SHOW_WAIT_US <= 1_500_000, "a short wait") };
+    }
+
+    /// A real window (small; run it on a desktop nobody sees): hidden until the first frame, then open with it; a second
+    /// one over it, as when a session starts again, and the first one goes.
+    #[test]
+    #[ignore = "opens a window"]
+    fn a_real_window_opens_with_its_picture() {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, IsWindowVisible};
+        let Ok(g) = Gfx::best() else { return };
+        let g = Arc::new(g);
+        let windows_now = || unsafe {
+            let (mut all, mut last) = (vec![], None);
+            while let Ok(w) = FindWindowExW(None, last, w!("DuoScreenPresent"), None) {
+                all.push(IsWindowVisible(w).as_bool());
+                last = Some(w);
+            }
+            all
+        };
+        let open = || {
+            let (ps, slots) = (PresentShared::new().unwrap(), Arc::new(FrameSlots::new(&g, 320, 180).unwrap()));
+            ps.set_slots(slots.clone());
+            let t = Target::Window { x: 10, y: 10, width: 320, height: 200, allow_tearing: false, title: "test".into() };
+            let h = spawn(g.clone(), t, ps.clone()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1_500));
+            (ps, slots, h)
+        };
+        let check = |ps: &PresentShared| {
+            let (st, e) = (*ps.stats.lock().unwrap(), ps.error.lock().unwrap().clone());
+            assert!(e.is_none() && st.presented >= 1 && (st.opened_on_frame, st.opened_without_frame) == (1, 0), "{e:?} {st:?}");
+        };
+        let frame = |slots: &FrameSlots| {
+            let i = slots.begin_write();
+            slots.publish(i, SlotMeta::default());
+        };
+        let (a, sa, ha) = open();
+        assert_eq!(windows_now(), [false], "nothing to show yet, also after more than a second");
+        frame(&sa);
+        a.wake();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(windows_now(), [true]);
+        check(&a);
+        let (b, sb, hb) = open();
+        assert_eq!(windows_now().iter().filter(|v| **v).count(), 1, "the new one waits behind the scenes");
+        frame(&sb);
+        b.wake();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(windows_now(), [true, true]);
+        check(&b);
+        a.request_stop();
+        ha.join().unwrap();
+        assert_eq!(windows_now(), [true], "only the new one is left");
+        b.request_stop();
+        hb.join().unwrap();
+        assert!(windows_now().is_empty());
     }
 
     #[test]

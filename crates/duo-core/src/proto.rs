@@ -426,7 +426,15 @@ pub struct PeerCaps {
     pub want_width: u32,
     #[serde(default)]
     pub want_height: u32,
+    /// This side knows the goodbye [`BYE_AGAIN`] ("the same session starts again with other settings"): the receiver
+    /// keeps its last picture on the screen until the new one is there, the sender comes back at once. Absent from
+    /// 1.4.6 and older (= no): they get "stopped", as before.
+    #[serde(default)]
+    pub comes_back: bool,
 }
+
+/// The reason in `Ctrl::Bye` of a session that starts again at once (see `PeerCaps::comes_back`).
+pub const BYE_AGAIN: &str = "again";
 
 /// Sound goes over in a session when the sender's user wants it and the receiver can play it.
 pub fn audio_on(sender: &PeerCaps, receiver: &PeerCaps) -> bool {

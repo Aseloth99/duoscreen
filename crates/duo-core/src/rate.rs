@@ -71,6 +71,10 @@ pub struct RateController {
     /// Frame rate and total rate just before a power-saving cap came on: they come back when it goes (a static
     /// desktop under the cap sends too little to earn them back by the usual rules).
     before_cap: Option<(u32, f64)>,
+    /// The power cap in force (see `set_power_cap`).
+    power: Option<(u32, u32)>,
+    /// The lowest bitrate the session started with.
+    base_min: u32,
     /// Total send rate incl. parity (bits/s).
     total: f64,
     fps: u32,
@@ -131,6 +135,8 @@ impl RateController {
             fps: cfg.max_fps,
             base: (cfg.max_bps, cfg.max_fps, cfg.min_fps),
             before_cap: None,
+            power: None,
+            base_min: cfg.min_bps,
             cfg,
             total,
             fec,
@@ -225,6 +231,7 @@ impl RateController {
     /// Power saving with a bitrate cap of its own: (frames per second, bit/s); a bitrate of 0 = scaled with the frame
     /// rate only (an older receiver's request). The lower of the two caps wins.
     pub fn set_power_cap(&mut self, cap: Option<(u32, u32)>) {
+        self.power = cap;
         let (max_bps, max_fps, min_fps) = self.base;
         let m = cap.map_or(max_fps, |c| c.0.clamp(1, max_fps.max(1)));
         if cap.is_some() && self.before_cap.is_none() {
@@ -247,12 +254,18 @@ impl RateController {
         self.total = self.total.min(self.max_total());
     }
 
-    /// The user changed the cap (Settings) while streaming.
-    pub fn set_max(&mut self, max_bps: u32, max_fps: u32) {
-        self.cfg.max_bps = max_bps.max(self.cfg.min_bps);
-        self.cfg.max_fps = max_fps;
-        self.fps = self.fps.min(max_fps);
-        self.total = self.total.min(self.max_total());
+    /// The user changed the bitrate cap or the error correction (Settings) while streaming: the session goes on with
+    /// the new ones. A higher cap is climbed to by the usual rule, a lower one holds at once; a power cap stays.
+    pub fn set_user_limits(&mut self, max_bps: u32, fec_fixed: Option<f32>) {
+        self.cfg.min_bps = self.base_min.min(max_bps);
+        self.base.0 = max_bps;
+        self.cfg.fec_fixed = fec_fixed;
+        if let Some(f) = fec_fixed {
+            // the repair data comes on top: the picture keeps its bits
+            self.total *= (1.0 + f as f64) / (1.0 + self.fec as f64);
+            self.fec = f;
+        }
+        self.set_power_cap(self.power);
     }
 
     pub fn on_feedback(&mut self, f: &Feedback, now: Micros) -> Decision {
@@ -803,9 +816,26 @@ mod tests {
     #[test]
     fn changing_the_cap_applies_at_once() {
         let mut c = RateController::new(cfg(), 40_000_000);
-        c.set_max(10_000_000, 30);
-        let d = c.decision(0);
-        assert_eq!(d.bitrate, 10_000_000);
-        assert_eq!(d.fps, 30);
+        c.set_user_limits(10_000_000, None);
+        assert_eq!((c.decision(0).bitrate, c.decision(0).fps), (10_000_000, 60));
+        // a fixed error correction, and automatic again
+        c.set_user_limits(10_000_000, Some(0.2));
+        assert_eq!((c.decision(0).bitrate, c.decision(0).fec_ratio), (10_000_000, 0.2));
+        // a higher cap is not jumped to: the climb needs good reports
+        c.set_user_limits(40_000_000, None);
+        assert!(c.decision(0).bitrate <= 12_000_000);
+        for i in 1..400u64 {
+            c.on_feedback(&Feedback { interval_us: 250_000, recv_bps: 40_000_000, rtt_us: 2_000, ..Default::default() }, i * 250_000);
+        }
+        assert!(c.decision(100_000_000).bitrate > 30_000_000, "{:?}", c.decision(100_000_000));
+        // on a battery's cap the new limit waits behind it and holds when the cap goes
+        c.set_power_cap(Some((30, 8_000_000)));
+        c.set_user_limits(20_000_000, None);
+        assert_eq!((c.decision(0).bitrate, c.decision(0).fps), (8_000_000, 30));
+        c.set_power_cap(None);
+        assert_eq!((c.decision(0).bitrate, c.decision(0).fps), (20_000_000, 60));
+        // below the lowest bitrate there was: that low
+        c.set_user_limits(2_000_000, None);
+        assert_eq!(c.decision(0).bitrate, 2_000_000);
     }
 }

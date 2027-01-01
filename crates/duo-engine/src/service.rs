@@ -197,6 +197,12 @@ struct Inner {
     /// Sender: the user asked for this share (Paylaşımı Başlat, tray, Ctrl+Alt+D, pairing) and no offer has told the
     /// receiver yet; the next offer takes it (`StreamConfig::user_started`). Automatic restarts never set it.
     user_start: Arc<AtomicBool>,
+    /// Sender: the running session ends only to start again at once with other settings (the receiver keeps its
+    /// picture on the screen until then).
+    coming_back: Arc<AtomicBool>,
+    /// Sender: the id of the receiver it was last told to connect to. While a session is being set up the status does not
+    /// know whom it is with yet; a second changed setting in that moment starts the same one again.
+    going_to: Mutex<String>,
     /// Receiver: the picture the user had closed in the run before this one (`CLOSED_FILE`), until the app says
     /// whether this start is an update's restart (`keep_closed_picture_after_update`).
     closed_before: Mutex<Option<String>>,
@@ -289,6 +295,8 @@ impl Service {
             hw_encoder_failed: AtomicBool::new(false),
             hidden_by_user: Arc::new(Mutex::new(None)),
             user_start: Arc::new(AtomicBool::new(false)),
+            coming_back: Arc::new(AtomicBool::new(false)),
+            going_to: Mutex::new(String::new()),
             closed_before: Mutex::new(closed_before),
         };
         let s = Service(Arc::new(inner));
@@ -379,29 +387,15 @@ impl Service {
         if new.role != old.role || new.base_port != old.base_port || new.device_name != old.device_name {
             self.restart_role();
         } else {
-            let sender_change = new.capture_monitor != old.capture_monitor
-                || new.display_mode != old.display_mode
-                || new.max_width != old.max_width
-                || new.max_height != old.max_height
-                || new.max_fps != old.max_fps
-                || new.max_bitrate_mbps != old.max_bitrate_mbps
-                || new.codec != old.codec
-                || new.fec != old.fec
-                || new.high_priority != old.high_priority
-                || new.allow_input != old.allow_input
-                || new.battery_saver != old.battery_saver
-                || new.adaptive_resolution != old.adaptive_resolution
-                || new.clipboard != old.clipboard
-                || new.file_transfer != old.file_transfer
-                || new.audio_to_peer != old.audio_to_peer
-                || new.software_encode != old.software_encode;
+            let sender_change = sender_change(&old, &new);
             let receiver_change = receiver_change(&old, &new);
             match new.role {
-                // the stream starts again with the new values (a second of black)
+                // the stream starts again with the new values; the picture stays on the other screen meanwhile
                 Role::Sender if sender_change => self.restart_session(),
                 Role::Receiver if receiver_change => {
                     if let Ok(RoleRt::Receiver(r)) = self.0.role.lock().as_deref() {
-                        if let Some(l) = &r.listener {
+                        if let Some(l) = r.listener.as_ref().filter(|l| l.has_session()) {
+                            r.control.coming_back.store(true, Ordering::Relaxed);
                             l.end_session();
                         }
                     }
@@ -721,6 +715,7 @@ impl Service {
         let ctx = self.ctx(self.0.session_stop.clone());
         let watch = self.watch_role_stop();
         duo_media::sched::keep_awake(true);
+        self.0.coming_back.store(false, Ordering::Relaxed);
         let end = crate::sender::run(&ctx, &opt, link, true);
         duo_media::sched::keep_awake(false);
         watch.store(true, Ordering::Relaxed);
@@ -814,6 +809,10 @@ impl Service {
             Role::Sender => {
                 self.0.hold.store(true, Ordering::Relaxed);
                 self.0.user_start.store(false, Ordering::Relaxed);
+                self.0.coming_back.store(false, Ordering::Relaxed);
+                if let Ok(mut g) = self.0.going_to.lock() {
+                    g.clear();
+                }
                 if let Ok(mut r) = self.0.request.lock() {
                     *r = None;
                 }
@@ -836,7 +835,11 @@ impl Service {
                         Some(l) if l.has_session() => {
                             r.control.user_closed.store(true, Ordering::Relaxed);
                             l.end_session();
+                            r.control.end_for_good();
                         }
+                        // between two sessions of one (a changed setting): the picture still on the screen goes, and
+                        // the sender is told when it comes back
+                        _ if r.control.expects() => r.control.end_for_good(),
                         _ if in_error => self.0.status.reset(Phase::Idle),
                         _ => {}
                     }
@@ -1003,8 +1006,14 @@ impl Service {
     /// display came on). With no session there is nothing to restart.
     fn restart_session(&self) {
         let s = self.0.status.session();
-        if matches!(s.phase, Phase::Streaming | Phase::Paused | Phase::Connecting) && !s.peer_id.is_empty() {
-            self.request(Request::Connect { id: s.peer_id });
+        let id = match s.phase {
+            Phase::Connecting if s.peer_id.is_empty() => self.0.going_to.lock().map(|g| g.clone()).unwrap_or_default(),
+            Phase::Streaming | Phase::Paused | Phase::Connecting => s.peer_id,
+            _ => String::new(),
+        };
+        if !id.is_empty() {
+            self.0.coming_back.store(true, Ordering::Relaxed);
+            self.request(Request::Connect { id });
         } else {
             self.0.session_stop.store(true, Ordering::Relaxed);
         }
@@ -1170,6 +1179,7 @@ impl Service {
             digitizers: None,
             // an offscreen service (tests) never plays a sound
             audio_out: if self.0.opts.offscreen { crate::audio::AudioOut::Off } else { crate::audio::AudioOut::Device },
+            live: Some(self.live_settings()),
             settings: s,
         }
     }
@@ -1210,6 +1220,12 @@ impl Service {
                 continue;
             }
             let req = self.0.request.lock().ok().and_then(|mut r| r.take());
+            if let Ok(mut g) = self.0.going_to.lock() {
+                match &req {
+                    Some(Request::Connect { id }) => g.clone_from(id),
+                    _ => g.clear(),
+                }
+            }
             // "Kodla Bağlan": the code goes first unless the user asked for a computer on the network (a request
             // whose computer is not found there falls back to the code too)
             let code = self.live_code();
@@ -1255,6 +1271,7 @@ impl Service {
             let ctx = self.ctx(self.0.session_stop.clone());
             let watch = self.watch_role_stop();
             duo_media::sched::keep_awake(true);
+            self.0.coming_back.store(false, Ordering::Relaxed);
             let end = crate::sender::run(&ctx, &opt, target, want_pair);
             duo_media::sched::keep_awake(false);
             watch.store(true, Ordering::Relaxed);
@@ -1300,8 +1317,20 @@ impl Service {
                 continue;
             }
             match end {
+                // a setting changed on the receiver: the same session again at once (also without "Otomatik Bağlan")
+                End::Stopped if !user_stop && self.0.coming_back.load(Ordering::Relaxed) && !self.0.hold.load(Ordering::Relaxed) => {
+                    self.0.status.reset(Phase::Connecting);
+                    backoff_s = 1;
+                    next_try = 0;
+                    if let Ok(mut r) = self.0.request.lock() {
+                        if r.is_none() {
+                            *r = Some(Request::Connect { id: last.peer_id.clone() });
+                        }
+                    }
+                }
                 End::Stopped => {
-                    self.0.status.reset(Phase::Idle);
+                    let again = user_stop && self.0.coming_back.load(Ordering::Relaxed);
+                    self.0.status.reset(if again { Phase::Connecting } else { Phase::Idle });
                     backoff_s = 1;
                     next_try = if user_stop { 0 } else { now_us() + 1_000_000 };
                 }
@@ -1348,6 +1377,8 @@ impl Service {
             gpu: self.0.caps.lock().map(|c| c.gpu.clone()).unwrap_or_default(),
             settings: s.clone(),
             user_started: self.0.user_start.clone(),
+            live: Some(self.live_settings()),
+            coming_back: self.0.coming_back.clone(),
             force_level: None,
             // a synthetic picture (tests) comes with a synthetic sound: this PC's sound is never captured then
             audio_in: Some(if self.0.opts.source_override.is_some() {
@@ -1356,6 +1387,18 @@ impl Service {
                 crate::audio::AudioIn::Loopback
             }),
         }
+    }
+
+    /// The settings of now, for a running session (see `SenderOptions::live`).
+    fn live_settings(&self) -> Arc<dyn Fn() -> Settings + Send + Sync> {
+        let s = self.clone();
+        Arc::new(move || s.settings())
+    }
+
+    /// Receiver: between two sessions of one (a changed setting), with the picture still on the screen: not a moment
+    /// to install an update in.
+    pub fn holds_picture(&self) -> bool {
+        matches!(self.0.role.lock().as_deref(), Ok(RoleRt::Receiver(r)) if r.control.holds() || r.control.expects())
     }
 
     /// Ends the running session when the role stops (the session's own flag is `session_stop`).
@@ -1534,9 +1577,20 @@ impl Service {
                 let m = duo_media::monitors::list_monitors();
                 let v = duo_media::monitors::virtual_display(&m);
                 if let Ok(mut x) = self.0.monitors.lock() {
+                    // moved only ("Ekranın Yeri", also in Windows' own settings): the sides may have changed
+                    let moved = x.iter().map(|a| (a.x, a.y)).ne(m.iter().map(|a| (a.x, a.y)));
                     if x.iter().map(|a| (&a.id, a.width, a.height, a.hz, a.virtual_display)).ne(m.iter().map(|a| (&a.id, a.width, a.height, a.hz, a.virtual_display))) {
                         *x = m;
                         self.bump();
+                    } else if moved {
+                        *x = m;
+                    }
+                    if moved {
+                        let side = self.0.extend.status().side;
+                        self.0.extend.look_again();
+                        if self.0.extend.status().side != side {
+                            self.bump();
+                        }
                     }
                 }
                 let prev = self.0.virtual_display.lock().map(|mut x| std::mem::replace(&mut *x, v.clone())).unwrap_or_default();
@@ -1684,6 +1738,13 @@ impl Service {
         Ok(self.state())
     }
 
+    /// "Ekranın Yeri": the extended screen goes to that side of the primary monitor, now and every time it comes on.
+    pub fn set_extend_side(&self, side: duo_media::vdisplay::Side) -> Result<Value, String> {
+        self.0.extend.move_to(side)?;
+        self.bump();
+        Ok(self.state())
+    }
+
     /// The tray's "Ana Ekranı Yansıt" / "Ekranı Genişlet": the other one of what is shared now, kept as the choice (a
     /// running session starts again with it; mirroring takes the monitor chosen in Settings, else the primary one).
     /// Without a virtual display driver there is nothing to switch to.
@@ -1743,12 +1804,29 @@ impl Service {
     }
 }
 
+/// Sharing: the changes that need a new session (the other side's part of it, or the capture, is made anew). The
+/// others, e.g. the bitrate, error correction, "Yüksek Öncelik" and "Pilde Tasarruf", the running session takes over
+/// by itself (`SenderOptions::live`).
+pub fn sender_change(old: &Settings, new: &Settings) -> bool {
+    new.capture_monitor != old.capture_monitor
+        || new.display_mode != old.display_mode
+        || new.max_width != old.max_width
+        || new.max_height != old.max_height
+        || new.max_fps != old.max_fps
+        || new.codec != old.codec
+        || new.allow_input != old.allow_input
+        || new.adaptive_resolution != old.adaptive_resolution
+        || new.clipboard != old.clipboard
+        || new.file_transfer != old.file_transfer
+        || new.audio_to_peer != old.audio_to_peer
+        || new.software_encode != old.software_encode
+}
+
 /// The receiver's settings a running session must start again for (the sender learns them in a new session).
 pub fn receiver_change(old: &Settings, new: &Settings) -> bool {
     new.present_monitor != old.present_monitor
         || new.allow_tearing != old.allow_tearing
         || new.software_decode != old.software_decode
-        || new.battery_saver != old.battery_saver
         || new.clipboard != old.clipboard
         || new.file_transfer != old.file_transfer
         || new.screen_size != old.screen_size
@@ -2065,8 +2143,17 @@ mod tests {
         }
         // the receiver's battery saver starts its session again (the sender learns it in the next one)
         let a = Settings::default();
-        assert!(receiver_change(&a, &Settings { battery_saver: !a.battery_saver, ..a.clone() }));
+        assert!(!receiver_change(&a, &Settings { battery_saver: !a.battery_saver, ..a.clone() }), "taken over while running");
         assert!(!receiver_change(&a, &Settings { max_fps: 120, ..a.clone() }), "a sender setting");
+        assert!(sender_change(&a, &Settings { max_fps: 120, ..a.clone() }));
+        for live in [
+            Settings { max_bitrate_mbps: 17, ..a.clone() },
+            Settings { fec: duo_core::config::FecPref::High, ..a.clone() },
+            Settings { high_priority: !a.high_priority, ..a.clone() },
+            Settings { battery_saver: !a.battery_saver, ..a.clone() },
+        ] {
+            assert!(live != a && !sender_change(&a, &live), "the running session takes it over: {live:?}");
+        }
     }
 
     #[test]

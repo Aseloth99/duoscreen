@@ -22,7 +22,7 @@ use duo_core::config::{Role, Settings, MIN_MBPS};
 use duo_core::link::{analyze_probe, initial_bitrate, ClockOffset, ProbeAnalysis, RttEstimator};
 use duo_core::negotiate::{choose_codec_with, resolution_ladder, stream_size};
 use duo_core::pacing::pace_rate_bps;
-use duo_core::proto::{Codec, CodecSupport, CursorPos, CursorShape, Ctrl, Media, PeerCaps, RemoteStats, Report, StreamConfig, MAX_MEDIA_PACKET};
+use duo_core::proto::{BYE_AGAIN, Codec, CodecSupport, CursorPos, CursorShape, Ctrl, Media, PeerCaps, RemoteStats, Report, StreamConfig, MAX_MEDIA_PACKET};
 use duo_core::stages::Stages;
 use duo_core::rate::{Decision, Feedback, RateConfig, RateController};
 use duo_media::capture::{CaptureError, DupCapture, PointerPos, PointerShape};
@@ -84,6 +84,12 @@ pub struct SenderOptions {
     /// "Sesi Diğer Bilgisayarda Çal": where the sound comes from when the setting is on (None: this sender never sends
     /// sound, whatever the setting says).
     pub audio_in: Option<crate::audio::AudioIn>,
+    /// The settings as they are now: the ones a running session takes over without starting again (bitrate, error
+    /// correction, "Yüksek Öncelik", "Pilde Tasarruf"). None: `settings` for the whole session.
+    pub live: Option<Arc<dyn Fn() -> Settings + Send + Sync>>,
+    /// This session ends only to start again at once (a changed setting, here or on the receiver): set before the
+    /// stop here, or by the session when the receiver says so. The receiver keeps its picture on the screen.
+    pub coming_back: Arc<AtomicBool>,
 }
 
 /// Puts the virtual display on the desktop for a session, in the mode nearest to the receiver's screen.
@@ -238,6 +244,11 @@ struct Shared {
     stream_size: AtomicU64,
     /// The encoder could not open the size the rate controller asked for (it kept the one before).
     resize_failed: AtomicBool,
+    /// The user changed the bitrate cap (bit/s) or the error correction while streaming: for the rate controller.
+    limits: Mutex<(u32, Option<f32>)>,
+    limits_changed: AtomicBool,
+    /// "Yüksek Öncelik" now (the capture thread follows it).
+    high: AtomicBool,
     /// New image -> encoded frame, summed over `enc_n` frames (taken once a second).
     enc_us: AtomicU64,
     enc_n: AtomicU64,
@@ -384,9 +395,12 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
         // "Ekran Boyutu" is the receiver's to ask for
         want_width: 0,
         want_height: 0,
+        comes_back: true,
     };
     send(&sec.writer, &Ctrl::Caps(caps.clone())).map_err(End::net)?;
-    let peer_caps = wait_for(&mut sec, ctx, Duration::from_secs(10), |m| if let Ctrl::Caps(c) = m { Some(c.clone()) } else { None }, |_| {})?;
+    let peer_caps = wait_for(&mut sec, ctx, Duration::from_secs(10), |m| if let Ctrl::Caps(c) = m { Some(c.clone()) } else { None }, |_| {})
+        .map_err(|e| heard(&sec, opt, e))?;
+    sec.peer_comes_back = peer_caps.comes_back;
     if let Ok(mut t) = ctx.trust.lock() {
         let macs: Vec<String> = peer_caps.macs.iter().filter(|m| crate::wol::parse_mac(m).is_some()).cloned().collect();
         let _ = t.set_macs(&sec.peer.public, &macs);
@@ -499,7 +513,8 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
             _ => None,
         },
         |_| {},
-    )?;
+    )
+    .map_err(|e| heard(&sec, opt, e))?;
     let media_port = match accepted {
         Ok(p) => p,
         Err(reason) => {
@@ -517,7 +532,7 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
     for _ in 0..3 {
         let _ = io.send_media(&Media::Hello { session_id: sec.session_id });
     }
-    let probe = run_probe(&io, &mut sec, ctx)?;
+    let probe = run_probe(&io, &mut sec, ctx).map_err(|e| heard(&sec, opt, e))?;
     let mut start_bps = initial_bitrate(&probe, min_bps, max_bps);
     if internet {
         start_bps = start_bps.min(INTERNET_START_BPS).max(min_bps);
@@ -556,6 +571,9 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
         capture_reopened: AtomicBool::new(false),
         stream_size: AtomicU64::new(((w as u64) << 32) | h as u64),
         resize_failed: AtomicBool::new(false),
+        limits: Mutex::new((max_bps, opt.settings.fec.fixed_ratio())),
+        limits_changed: AtomicBool::new(false),
+        high: AtomicBool::new(opt.settings.high_priority),
         enc_us: AtomicU64::new(0),
         enc_n: AtomicU64::new(0),
     });
@@ -568,10 +586,9 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
     let rt = vs.retransmitter();
     let spawn_capture = |pre: Option<(Arc<Gfx>, Source)>| -> std::io::Result<JoinHandle<ThreadResult>> {
         let (sh2, spec, cfg, tx, stx, io2) = (shared.clone(), spec.clone(), enc_cfg, out_tx.clone(), shape_tx.clone(), io.clone());
-        let high = opt.settings.high_priority;
         std::thread::Builder::new()
             .name("duo-capture".into())
-            .spawn(move || catch(move || capture_thread(sh2, spec, pre, cfg, (sw, sh), tx, stx, io2, high)))
+            .spawn(move || catch(move || capture_thread(sh2, spec, pre, cfg, (sw, sh), tx, stx, io2)))
     };
     let mut capture = Some(spawn_capture(Some((g, src))).map_err(|e| End::err("errUnknown", e.to_string(), true))?);
     let sender = {
@@ -654,9 +671,28 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
     let mut prev_bytes = io.sent_bytes.load(Ordering::Relaxed);
     let mut prev_send = SendStats::default();
     let mut remote = RemoteStats::default();
+    let mut battery_saver = opt.settings.battery_saver;
+    let mut limits = (max_bps, opt.settings.fec.fixed_ratio());
+    let mut last_look = now_us();
     let end: End = loop {
         if ctx.stopping() {
             break End::Stopped;
+        }
+        // settings that need no new session: the picture goes on without a break
+        if let Some(live) = opt.live.as_ref().filter(|_| now_us() - last_look >= 200_000) {
+            last_look = now_us();
+            let n = live();
+            battery_saver = n.battery_saver;
+            shared.high.store(n.high_priority, Ordering::Relaxed);
+            let mbps = duo_core::cable::session_limits(cable.is_some(), n.max_bitrate_mbps, opt.settings.max_fps, w as u64 * h as u64, disp_hz).0;
+            let new = (mbps.saturating_mul(1_000_000), n.fec.fixed_ratio());
+            if new != limits {
+                limits = new;
+                if let Ok(mut l) = shared.limits.lock() {
+                    *l = new;
+                }
+                shared.limits_changed.store(true, Ordering::Relaxed);
+            }
         }
         match sec.reader.poll() {
             Ok(Some(Ctrl::Pause)) => {
@@ -697,6 +733,8 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
                 }
             }
             Ok(Some(Ctrl::Bye { reason })) | Ok(Some(Ctrl::StreamStop { reason })) => {
+                // a setting changed on the receiver: back at once
+                opt.coming_back.store(reason == BYE_AGAIN, Ordering::Relaxed);
                 let (key, retry) = bye_key(&reason);
                 break if key.is_empty() { End::Stopped } else { End::err(key, reason, retry) };
             }
@@ -783,7 +821,7 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
                 .unwrap_or_default();
             // "Pilde Tasarruf": this PC's battery low (or Windows' battery saver on), or the receiver's -> 30 frames per
             // second and a moderate bitrate
-            let local = battery.update(opt.settings.battery_saver, duo_media::sched::power_reading());
+            let local = battery.update(battery_saver, duo_media::sched::power_reading());
             let remote_cap = duo_core::power::remote_cap(remote.save_power, remote.power_fps, remote.power_mbps, remote.power_reason);
             let cap = duo_core::power::combine(local, remote_cap);
             let saving = power_saving(cap.is_some_and(|c| c.1), cap.is_some_and(|c| !c.1));
@@ -855,6 +893,7 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
     // a transfer on its way ends with the session (the other side is told while the connection is still there)
     drop(xfer);
     match &end {
+        End::Stopped if peer_caps.comes_back && opt.coming_back.load(Ordering::Relaxed) => bye(&sec, BYE_AGAIN),
         End::Stopped => bye(&sec, "stopped"),
         End::Error { key, .. } if *key == "errTimeout" => bye(&sec, "timeout"),
         _ => {}
@@ -961,6 +1000,15 @@ pub(crate) fn catch(f: impl FnOnce() -> ThreadResult) -> ThreadResult {
 }
 
 /// A back-to-back train of 64 full-size packets; the receiver measures how fast it drained.
+/// The session ended while it was being set up: a setting changed on the receiver in that moment brings it back at once
+/// too (`SenderOptions::coming_back`).
+fn heard(sec: &Secured, opt: &SenderOptions, e: End) -> End {
+    if sec.again {
+        opt.coming_back.store(true, Ordering::Relaxed);
+    }
+    e
+}
+
 fn run_probe(io: &MediaIo, sec: &mut Secured, ctx: &Ctx) -> Result<ProbeAnalysis, End> {
     const COUNT: u16 = 64;
     for i in 0..COUNT {
@@ -1033,10 +1081,10 @@ fn capture_thread(
     out_tx: mpsc::Sender<StageOut>,
     shape_tx: mpsc::Sender<PointerShape>,
     io: Arc<MediaIo>,
-    high_priority: bool,
 ) -> ThreadResult {
     duo_media::com_init();
-    let _mm = if high_priority { MmcssGuard::join("Capture") } else { None };
+    let mut high = sh.high.load(Ordering::Relaxed);
+    let mut _mm = if high { MmcssGuard::join("Capture") } else { None };
     let (g, mut src) = match pre {
         Some(x) => x,
         None => open_source(&spec).map_err(|e| ("errCapture", format!("{e:#}")))?,
@@ -1069,6 +1117,15 @@ fn capture_thread(
     let mut t_open = now_us();
     while !sh.stop.load(Ordering::Relaxed) {
         sh.hb_capture.store(now_us(), Ordering::Relaxed);
+        let h = sh.high.load(Ordering::Relaxed);
+        if h != high {
+            high = h;
+            // (the old one goes first)
+            _mm = None;
+            if high {
+                _mm = MmcssGuard::join("Capture");
+            }
+        }
         if sh.paused.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(50));
             dirty = true;
@@ -1336,6 +1393,11 @@ fn feedback_loop(
     while !sh.stop.load(Ordering::Relaxed) {
         if sh.resize_failed.swap(false, Ordering::Relaxed) {
             rc.resize_failed(sh.size());
+            sh.set_decision(rc.decision(now_us()));
+        }
+        if sh.limits_changed.swap(false, Ordering::Relaxed) {
+            let (max_bps, fec) = sh.limits.lock().map(|l| *l).unwrap_or_else(|e| *e.into_inner());
+            rc.set_user_limits(max_bps, fec);
             sh.set_decision(rc.decision(now_us()));
         }
         if let Some(f) = force.as_ref().map(|f| f.load(Ordering::Relaxed)).filter(|f| *f != forced) {

@@ -53,6 +53,8 @@
  *   add_virtual_mode()                   -> AppState   "Çözünürlüğü Ekle": the virtual display driver offers the
  *                                                     receiver's screen size (extend.wanted) from now on (one UAC
  *                                                     prompt; the driver's device restarts); fails with a message
+ *   set_extend_side({ side })            -> AppState   "Ekranın Yeri": the extended screen goes to that side of this PC's
+ *                                                     primary monitor, now and every time it comes on
  *   wake_device({ id })                  -> number     "Uyandır": Wake-on-LAN broadcast for a paired receiver;
  *                                                     the packets sent, or fails with a message
  *   session_history()                    -> SessionRecord[]   "Son Oturumlar", newest first (at most 100)
@@ -87,6 +89,8 @@
 export type Role = "none" | "sender" | "receiver";
 export type ThemeMode = "system" | "dark" | "light";
 export type DisplayMode = "auto" | "extend" | "mirror";
+/** On which side of the sender's primary monitor the extended screen stands. */
+export type ExtendSide = "left" | "right" | "above" | "below";
 export type LangPref = "auto" | "tr" | "en";
 /** "Tasarım": the soft embossed "Neumorfik" look (default) or frosted "Cam" (glass) panels; any theme works with either. */
 export type Design = "neumorphic" | "glass";
@@ -457,9 +461,11 @@ export interface AppState {
     height: number;
     error: string;
     /** The receiver's screen in the last extending session (null = none yet) and whether the virtual display got
-     * exactly that size (if not, Settings offers "Çözünürlüğü Ekle"). */
+     * exactly that size (if not, "Çözünürlüğü Ekle" is offered). */
     wanted: { width: number; height: number; hz: number } | null;
     exact: boolean;
+    /** "Ekranın Yeri": where it stands now (also when moved in Windows' settings), or will the next time. */
+    side: ExtendSide;
   };
   networks: NetworkInfo[];
   /** Windows gave DuoScreen the Ctrl+Alt+D shortcut (false: off, or another program holds it). */

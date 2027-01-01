@@ -230,7 +230,8 @@ pub fn plan_detach(t: &Topology) -> ConfigPlan {
 
 /// The mode for the virtual display: the receiver's own (`want`) if the driver offers it (the refresh rate nearest
 /// to `want`'s, a higher one on a tie), else the offered mode of the same aspect ratio nearest in size (a larger one
-/// on a tie), else the largest offered mode. None when nothing is offered.
+/// on a tie), else the one the receiver shows the most of (see [`seen_pixels`]; the one nearest in size on a tie). None
+/// when nothing is offered.
 pub fn choose_mode(offered: &[Mode], want: Mode) -> Option<Mode> {
     let valid: Vec<Mode> = offered.iter().copied().filter(|m| m.width > 0 && m.height > 0).collect();
     if valid.is_empty() {
@@ -256,33 +257,90 @@ pub fn choose_mode(offered: &[Mode], want: Mode) -> Option<Mode> {
             return hz_pick(ratio.into_iter().filter(|m| (m.width, m.height) == size).collect());
         }
     }
-    let largest = valid.iter().map(|m| m.area()).max()?;
-    let big: Vec<Mode> = valid.iter().copied().filter(|m| m.area() == largest).collect();
-    let size = (big[0].width, big[0].height);
-    hz_pick(big.into_iter().filter(|m| (m.width, m.height) == size).collect())
+    let best = valid.iter().max_by_key(|m| (seen_pixels(**m, want), std::cmp::Reverse((m.area() as i64 - want.area() as i64).abs())))?;
+    let size = (best.width, best.height);
+    hz_pick(valid.iter().copied().filter(|m| (m.width, m.height) == size).collect())
+}
+
+/// How much of a picture of `m`'s size a screen of `want`'s size really shows: it is fitted into the screen (black bars
+/// where the shapes differ), and made smaller it loses detail, made larger it gains none. So a 16:10 screen gets
+/// 2560x1440 (bars of 5 % above and below) and not the larger 3440x1440 (bars of 16 %). An unknown screen: the largest.
+fn seen_pixels(m: Mode, want: Mode) -> u64 {
+    let scale = match want {
+        Mode { width: 0, .. } | Mode { height: 0, .. } => 1.0,
+        _ => (want.width as f64 / m.width as f64).min(want.height as f64 / m.height as f64).min(1.0),
+    };
+    // (in thousands: two that show the same must come out the same)
+    (m.area() as f64 * scale * scale / 1000.0).round() as u64
+}
+
+/// On which side of the primary monitor the virtual display stands ("Ekranın Yeri").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Left,
+    Right,
+    Above,
+    Below,
+}
+
+fn primary_of(others: &[DeskRect]) -> DeskRect {
+    others.iter().find(|r| r.x == 0 && r.y == 0).copied().unwrap_or_default()
 }
 
 /// Where the virtual display goes: where the user put it last time (`remembered`, desktop pixels with the primary at
-/// 0,0) if that place still fits (touches a monitor, covers none), else to the right of the primary monitor, top
-/// edges aligned; if another monitor is already there, to the right of the rightmost monitor.
-pub fn place(others: &[DeskRect], size: (u32, u32), remembered: Option<(i32, i32)>) -> (i32, i32) {
-    let fits = |x: i32, y: i32| {
-        let r = DeskRect { x, y, w: size.0, h: size.1 };
-        !others.iter().any(|o| r.overlaps(o)) && (others.is_empty() || others.iter().any(|o| r.touches(o)))
-    };
-    if let Some((x, y)) = remembered {
-        if fits(x, y) {
-            return (x, y);
-        }
+/// 0,0) if that place still fits (touches a monitor, covers none), else on the `side` they had it on ([`place_on`]).
+pub fn place(others: &[DeskRect], size: (u32, u32), remembered: Option<(i32, i32)>, side: Side) -> (i32, i32) {
+    match remembered {
+        Some((x, y)) if fits(others, size, x, y) => (x, y),
+        _ => place_on(others, size, side),
     }
-    let primary = others.iter().find(|r| r.x == 0 && r.y == 0).copied().unwrap_or_default();
-    let (x, y) = (primary.right(), primary.y);
-    if fits(x, y) {
+}
+
+fn fits(others: &[DeskRect], size: (u32, u32), x: i32, y: i32) -> bool {
+    let r = DeskRect { x, y, w: size.0, h: size.1 };
+    !others.iter().any(|o| r.overlaps(o)) && (others.is_empty() || others.iter().any(|o| r.touches(o)))
+}
+
+/// The place on `side` of the primary monitor, their top (or left) edges aligned; if another monitor is already there,
+/// beyond the outermost monitor on that side.
+pub fn place_on(others: &[DeskRect], size: (u32, u32), side: Side) -> (i32, i32) {
+    let (w, h) = (size.0 as i32, size.1 as i32);
+    let beside = |r: DeskRect| match side {
+        Side::Left => (r.x - w, r.y),
+        Side::Right => (r.right(), r.y),
+        Side::Above => (r.x, r.y - h),
+        Side::Below => (r.x, r.bottom()),
+    };
+    let (x, y) = beside(primary_of(others));
+    if fits(others, size, x, y) {
         return (x, y);
     }
-    let right = others.iter().map(|r| r.right()).max().unwrap_or(0);
-    let top = others.iter().filter(|r| r.right() == right).map(|r| r.y).min().unwrap_or(0);
-    (right, top)
+    // (the monitor nearest to the aligned edge among equals, so that the result does not depend on their order)
+    let outermost = match side {
+        Side::Left => others.iter().min_by_key(|r| (r.x, r.y)),
+        Side::Right => others.iter().min_by_key(|r| (-r.right(), r.y)),
+        Side::Above => others.iter().min_by_key(|r| (r.y, r.x)),
+        Side::Below => others.iter().min_by_key(|r| (-r.bottom(), r.x)),
+    };
+    outermost.map_or((0, 0), |r| beside(*r))
+}
+
+/// The side of the primary monitor `r` stands on (also when the user moved it in Windows' own settings); None when it is
+/// the primary one itself. Diagonally, left and right win: that is where one looks.
+pub fn side_of(others: &[DeskRect], r: DeskRect) -> Option<Side> {
+    let p = primary_of(others);
+    if r.right() <= p.x {
+        Some(Side::Left)
+    } else if r.x >= p.right() {
+        Some(Side::Right)
+    } else if r.bottom() <= p.y {
+        Some(Side::Above)
+    } else if r.y >= p.bottom() {
+        Some(Side::Below)
+    } else {
+        None
+    }
 }
 
 // ------------------------------------------------------------------------------------------------ the driver
@@ -960,8 +1018,15 @@ mod tests {
         assert_eq!(choose_mode(&mtt, Mode::new(1600, 900, 60)), Some(Mode::new(1366, 768, 60)), "nearer in size than 1920x1080");
         // 16:10 -> 1920x1200
         assert_eq!(choose_mode(&mtt, Mode::new(2560, 1600, 60)), Some(Mode::new(1920, 1200, 60)));
-        // no such shape (3:2): the largest offered
+        // no such shape (3:2): the one the screen shows the most of
         assert_eq!(choose_mode(&mtt, Mode::new(3000, 2000, 60)), Some(Mode::new(3840, 2160, 60)));
+        // a 16:10 laptop and a driver with wide modes only (Jan 2027: it got 3440x1440, a third of the laptop stayed black)
+        let wide = [(1920, 1080), (2560, 1080), (2560, 1440), (3440, 1440)].map(|(w, h)| [Mode::new(w, h, 60), Mode::new(w, h, 120)]).concat();
+        assert_eq!(choose_mode(&wide, Mode::new(2880, 1800, 120)), Some(Mode::new(2560, 1440, 120)));
+        assert_eq!(choose_mode(&wide, Mode::new(3440, 1440, 60)), Some(Mode::new(3440, 1440, 60)), "a wide screen keeps its own");
+        assert_eq!(choose_mode(&wide, Mode::new(1920, 1200, 60)), Some(Mode::new(1920, 1080, 60)), "as much to see as with 2560x1440, and sharp");
+        // held upright: every wide mode fills the same strip, the nearest in size is used
+        assert_eq!(choose_mode(&wide, Mode::new(1200, 1920, 60)), Some(Mode::new(1920, 1080, 60)));
         // the receiver's size unknown: the largest
         assert_eq!(choose_mode(&mtt, Mode::default()), Some(Mode::new(3840, 2160, 60)));
         assert_eq!(choose_mode(&[], Mode::new(1920, 1080, 60)), None);
@@ -971,19 +1036,53 @@ mod tests {
     #[test]
     fn the_place_right_of_the_primary_or_where_the_user_put_it() {
         let msi = DeskRect { x: 0, y: 0, w: 3440, h: 1440 };
-        assert_eq!(place(&[msi], (1920, 1080), None), (3440, 0));
+        let right = Side::Right;
+        assert_eq!(place(&[msi], (1920, 1080), None, right), (3440, 0));
         // the user moved it left of the primary, bottoms aligned: kept
-        assert_eq!(place(&[msi], (1920, 1080), Some((-1920, 360))), (-1920, 360));
+        assert_eq!(place(&[msi], (1920, 1080), Some((-1920, 360)), right), (-1920, 360));
         // a remembered place that no longer touches anything, or covers a monitor: the default
-        assert_eq!(place(&[msi], (1920, 1080), Some((5000, 0))), (3440, 0));
-        assert_eq!(place(&[msi], (1920, 1080), Some((100, 100))), (3440, 0));
+        assert_eq!(place(&[msi], (1920, 1080), Some((5000, 0)), right), (3440, 0));
+        assert_eq!(place(&[msi], (1920, 1080), Some((100, 100)), right), (3440, 0));
         // another monitor right of the primary already: right of the rightmost one
         let side = DeskRect { x: 3440, y: 0, w: 1920, h: 1080 };
-        assert_eq!(place(&[msi, side], (2560, 1440), None), (5360, 0));
+        assert_eq!(place(&[msi, side], (2560, 1440), None, right), (5360, 0));
         // a primary that is not the leftmost (a monitor on its left): still right of it
         let left = DeskRect { x: -1920, y: 0, w: 1920, h: 1080 };
-        assert_eq!(place(&[left, msi], (1920, 1080), None), (3440, 0));
-        assert_eq!(place(&[], (1920, 1080), None), (0, 0));
+        assert_eq!(place(&[left, msi], (1920, 1080), None, right), (3440, 0));
+        assert_eq!(place(&[], (1920, 1080), None, right), (0, 0));
+        // it was 3440 wide on the left and comes back 2560 wide: there is a gap now, so the left side anew (not the right)
+        assert_eq!(place(&[msi], (2560, 1440), Some((-3440, 0)), Side::Left), (-2560, 0));
+    }
+
+    #[test]
+    fn each_side_of_the_primary_and_back() {
+        let main = DeskRect { x: 0, y: 0, w: 3840, h: 2160 };
+        let size = (2560, 1440);
+        let sides = [Side::Left, Side::Right, Side::Above, Side::Below];
+        let at = |others: &[DeskRect], s: Side| {
+            let (x, y) = place_on(others, size, s);
+            let r = DeskRect { x, y, w: size.0, h: size.1 };
+            assert!(fits(others, size, x, y), "{s:?} among {others:?}: {r:?}");
+            assert_eq!(side_of(others, r), Some(s), "{r:?}");
+            (x, y)
+        };
+        assert_eq!(sides.map(|s| at(&[main], s)), [(-2560, 0), (3840, 0), (0, -1440), (0, 2160)]);
+        // every side is taken: beyond the monitor that is there, whatever their order
+        let mut all = vec![
+            DeskRect { x: -1920, y: 300, w: 1920, h: 1080 },
+            DeskRect { x: 3840, y: -200, w: 1920, h: 1080 },
+            DeskRect { x: 500, y: -1080, w: 1920, h: 1080 },
+            DeskRect { x: 700, y: 2160, w: 1920, h: 1080 },
+            main,
+        ];
+        let want = [(-4480, 300), (5760, -200), (500, -2520), (700, 3240)];
+        assert_eq!(sides.map(|s| at(&all, s)), want);
+        all.reverse();
+        assert_eq!(sides.map(|s| at(&all, s)), want);
+        // moved by hand in Windows' settings: a corner counts as left / right, the primary itself as no side
+        assert_eq!(side_of(&[main], DeskRect { x: -2560, y: 2000, w: 2560, h: 1440 }), Some(Side::Left));
+        assert_eq!(side_of(&[main], DeskRect { x: 3000, y: 2160, w: 2560, h: 1440 }), Some(Side::Below));
+        assert_eq!(side_of(&[main], DeskRect { x: 0, y: 0, w: 2560, h: 1440 }), None);
     }
 
     #[test]

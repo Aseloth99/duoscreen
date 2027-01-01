@@ -277,6 +277,7 @@ pub fn run(cfg: &LoopbackConfig) -> Result<LoopbackResult> {
         files: hubs.as_ref().map(|h| h.1.clone()),
         digitizers: cfg.touch_pen.then_some((true, true)),
         audio_out: if cfg.audio { crate::audio::AudioOut::Memory(tap.clone()) } else { crate::audio::AudioOut::Off },
+        live: None,
     };
     let rctrl = Arc::new(ReceiverControl::default());
     let r_end: Arc<Mutex<Option<End>>> = Arc::new(Mutex::new(None));
@@ -314,6 +315,8 @@ pub fn run(cfg: &LoopbackConfig) -> Result<LoopbackResult> {
         extend: None,
         files: hubs.as_ref().map(|h| h.0.clone()),
         audio_in: cfg.audio.then_some(crate::audio::AudioIn::Sine { freq: AUDIO_TONE_HZ, amp: AUDIO_TONE_AMP }),
+        live: None,
+        coming_back: Default::default(),
     };
     let target = SocketAddr::new(lo, cfg.base_port + 1);
     let (ctx_s2, sopt2) = (ctx_s.clone(), sopt.clone());
