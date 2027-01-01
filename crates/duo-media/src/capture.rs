@@ -68,7 +68,8 @@ impl std::fmt::Display for CaptureError {
 impl std::error::Error for CaptureError {}
 
 pub struct DupCapture {
-    dup: IDXGIOutputDuplication,
+    /// None only while it is being opened again.
+    dup: Option<IDXGIOutputDuplication>,
     ctx: ID3D11DeviceContext,
     pub tex: ID3D11Texture2D,
     pub width: u32,
@@ -76,6 +77,8 @@ pub struct DupCapture {
     pub format: DXGI_FORMAT,
     shape_buf: Vec<u8>,
     pub images: u64,
+    /// Where the monitor stood on the desktop when this was opened: the pointer's position counts from there.
+    pub at: (i32, i32),
 }
 
 unsafe impl Send for DupCapture {}
@@ -84,33 +87,62 @@ const SHAPE_MONOCHROME: u32 = 1;
 const SHAPE_COLOR: u32 = 2;
 const SHAPE_MASKED_COLOR: u32 = 4;
 
+/// The duplication of a monitor, and where that monitor stands on the desktop.
+unsafe fn duplicate(g: &Gfx, o: &IDXGIOutput) -> Result<(IDXGIOutputDuplication, (i32, i32))> {
+    // BGRA even when the desktop is in an HDR / 10-bit mode (needs Windows 10 1703+ and DPI awareness);
+    // the older call is the fallback.
+    let dup = match o.cast::<IDXGIOutput5>() {
+        Ok(o5) => match o5.DuplicateOutput1(&g.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]) {
+            Ok(d) => d,
+            Err(_) => o.cast::<IDXGIOutput1>()?.DuplicateOutput(&g.device)?,
+        },
+        Err(_) => o.cast::<IDXGIOutput1>()?.DuplicateOutput(&g.device)?,
+    };
+    let r = o.GetDesc()?.DesktopCoordinates;
+    Ok((dup, (r.left, r.top)))
+}
+
 impl DupCapture {
     /// Duplicates output `output_index` of the device's adapter.
     pub fn open(g: &Gfx, output_index: u32) -> Result<DupCapture> {
         unsafe {
             let o = g.adapter.EnumOutputs(output_index).map_err(|e| anyhow!(tf!("çıkış {output_index} yok: {}", "output {output_index} is missing: {}", crate::win_err(&e))))?;
-            // BGRA even when the desktop is in an HDR / 10-bit mode (needs Windows 10 1703+ and DPI awareness);
-            // the older call is the fallback.
-            let dup = match o.cast::<IDXGIOutput5>() {
-                Ok(o5) => match o5.DuplicateOutput1(&g.device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM]) {
-                    Ok(d) => d,
-                    Err(_) => o.cast::<IDXGIOutput1>()?.DuplicateOutput(&g.device)?,
-                },
-                Err(_) => o.cast::<IDXGIOutput1>()?.DuplicateOutput(&g.device)?,
-            };
+            let (dup, at) = duplicate(g, &o)?;
             let d = dup.GetDesc();
             let (width, height, format) = (d.ModeDesc.Width, d.ModeDesc.Height, d.ModeDesc.Format);
             let tex = g.tex(width, height, format, BIND_RT_SR)?;
-            Ok(DupCapture { dup, ctx: g.ctx.clone(), tex, width, height, format, shape_buf: vec![], images: 0 })
+            Ok(DupCapture { dup: Some(dup), ctx: g.ctx.clone(), tex, width, height, format, shape_buf: vec![], images: 0, at })
         }
+    }
+
+    /// Opens it again on the monitor `gdi` ("\\.\DISPLAY3") where that stands NOW: after a mode change, and when the
+    /// monitor moved ("Ekranın Yeri"). Opened from the list of the session's start, as before 1.5.1, it went by the
+    /// monitor's old place, and only a new connection put it right. The device stays the same, so the encoder goes
+    /// on, and the last picture is kept until the new one is there.
+    pub fn reopen(&mut self, g: &Gfx, gdi: &str) -> Result<()> {
+        // the old one goes first: Windows gives a program one duplication of a monitor at a time
+        self.dup = None;
+        let now = unsafe { g.output_now(gdi).and_then(|o| duplicate(g, &o)) };
+        // (a driver that wants the very list its device came from)
+        let (dup, at) = now.or_else(|e| unsafe { g.output_then(gdi).and_then(|o| duplicate(g, &o)) }.map_err(|_| e))?;
+        let d = unsafe { dup.GetDesc() }.ModeDesc;
+        if (d.Width, d.Height, d.Format) != (self.width, self.height, self.format) {
+            self.tex = g.tex(d.Width, d.Height, d.Format, BIND_RT_SR)?;
+            (self.width, self.height, self.format) = (d.Width, d.Height, d.Format);
+        }
+        self.images = 0;
+        self.at = at;
+        self.dup = Some(dup);
+        Ok(())
     }
 
     /// Waits up to `timeout_ms` for a new image or a pointer change.
     pub fn acquire(&mut self, timeout_ms: u32) -> std::result::Result<Captured, CaptureError> {
         unsafe {
+            let Some(dup) = self.dup.clone() else { return Err(CaptureError::AccessLost) };
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
-            match self.dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
+            match dup.AcquireNextFrame(timeout_ms, &mut info, &mut res) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(Captured::default()),
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST => return Err(CaptureError::AccessLost),
@@ -138,15 +170,14 @@ impl DupCapture {
                 }
                 let mut req = 0u32;
                 let mut si = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
-                if self
-                    .dup
+                if dup
                     .GetFramePointerShape(need as u32, self.shape_buf.as_mut_ptr() as *mut _, &mut req, &mut si)
                     .is_ok()
                 {
                     out.shape = convert_shape(si.Type, si.Width, si.Height, si.Pitch, si.HotSpot.x, si.HotSpot.y, &self.shape_buf[..need]);
                 }
             }
-            let _ = self.dup.ReleaseFrame();
+            let _ = dup.ReleaseFrame();
             Ok(out)
         }
     }
@@ -239,6 +270,31 @@ mod tests {
         assert_eq!(&s.bgra[8..12], &[255, 255, 255, 255], "and=0 xor=1: white");
         assert_eq!(s.invert[3], 255, "and=1 xor=1: invert");
         assert_eq!(&s.bgra[12..16], &[0, 0, 0, 0]);
+    }
+
+    /// On a real desktop (reading only: nothing is changed): the duplication opens again from a list of its own, with
+    /// the device it had, and goes on giving pictures. `cargo test -p duo-media opens_again -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn opens_again_from_a_new_list() {
+        crate::input::virtual_desktop(); // (this thread sees real pixels from here on, like the app)
+        for m in crate::monitors::list_monitors() {
+            let g = Gfx::new(m.adapter_index).unwrap();
+            let mut c = DupCapture::open(&g, m.output_index as u32).unwrap();
+            assert_eq!((c.width, c.height, c.at), (m.width, m.height, (m.x, m.y)), "{}", m.name);
+            for round in 0..3 {
+                let t = std::time::Instant::now();
+                unsafe { g.output_now(&m.gdi_name).and_then(|o| duplicate(&g, &o)) }.map(|_| ()).expect_err("one at a time");
+                c.dup = None;
+                unsafe { g.output_now(&m.gdi_name).and_then(|o| duplicate(&g, &o)) }.map(|_| ()).expect("the new list and the old device go together");
+                c.reopen(&g, &m.gdi_name).unwrap();
+                let took = t.elapsed();
+                let first = (0..40).any(|_| c.acquire(16).is_ok_and(|f| f.new_image));
+                assert!(first && c.at == (m.x, m.y));
+                println!("{} {}x{} {:?} tur {round}: {took:?}", m.name, c.width, c.height, c.at);
+            }
+            assert_eq!(crate::monitors::place_of(&m.gdi_name), Some((m.x, m.y, m.width, m.height)));
+        }
     }
 
     #[test]

@@ -108,6 +108,19 @@ pub fn best_adapter_info() -> Option<AdapterInfo> {
     list_adapters().ok()?.into_iter().filter(|a| !a.software).max_by_key(|a| a.vram_mb)
 }
 
+fn output_named(a: &IDXGIAdapter1, gdi: &str) -> Result<IDXGIOutput> {
+    unsafe {
+        let mut j = 0u32;
+        while let Ok(o) = a.EnumOutputs(j) {
+            j += 1;
+            if utf16(&o.GetDesc()?.DeviceName).eq_ignore_ascii_case(gdi) {
+                return Ok(o);
+            }
+        }
+        Err(anyhow!(tf!("{gdi} ekranı yok", "the monitor {gdi} is missing")))
+    }
+}
+
 pub struct Gfx {
     pub device: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
@@ -191,6 +204,29 @@ impl Gfx {
         let mt: ID3D11Multithread = ctx.cast()?;
         let _ = mt.SetMultithreadProtected(true);
         Ok(Gfx { device, ctx, adapter, name: utf16(&d.Description), vendor: d.VendorId, warp })
+    }
+
+    /// The monitor "\\.\DISPLAY3" on this device's graphics card, asked from Windows now: `self.adapter` keeps the
+    /// layout of the moment it was listed (a monitor that moved since is still at its old place there).
+    pub fn output_now(&self, gdi: &str) -> Result<IDXGIOutput> {
+        unsafe {
+            let mine = self.adapter.GetDesc1()?.AdapterLuid;
+            let f: IDXGIFactory1 = CreateDXGIFactory1()?;
+            let mut i = 0u32;
+            while let Ok(a) = f.EnumAdapters1(i) {
+                i += 1;
+                let l = a.GetDesc1()?.AdapterLuid;
+                if (l.LowPart, l.HighPart) == (mine.LowPart, mine.HighPart) {
+                    return output_named(&a, gdi);
+                }
+            }
+            Err(anyhow!(lang::t("ekran kartı artık yok", "the graphics card is gone")))
+        }
+    }
+
+    /// The same monitor as [`Gfx::output_now`] in the list this device was made from.
+    pub fn output_then(&self, gdi: &str) -> Result<IDXGIOutput> {
+        output_named(&self.adapter, gdi)
     }
 
     /// The device's GPU work is scheduled ahead of normal applications (if the driver allows; harmless if not).

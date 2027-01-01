@@ -209,6 +209,8 @@ pub struct PresentShared {
     video_rect: Mutex<(f32, f32, f32, f32)>,
     /// A short note when the picture opens (which keys do what), shown until this time (µs) in the overlay's place.
     hint: Mutex<(u64, Vec<String>)>,
+    /// With control: what a pressed Esc tells ("hold it to leave full screen") and a held one ("let go to leave").
+    esc_notes: Mutex<(String, String)>,
     /// Touch and pen go to the other side (both sides can, control is allowed): the window takes its WM_POINTER
     /// messages for them instead of letting Windows turn them into mouse clicks.
     pub touch_on: AtomicBool,
@@ -243,6 +245,7 @@ impl PresentShared {
             input_tx: Mutex::new(None),
             video_rect: Mutex::new((0.0, 0.0, 0.0, 0.0)),
             hint: Mutex::new((0, vec![])),
+            esc_notes: Mutex::new(Default::default()),
             touch_on: AtomicBool::new(false),
             pen_on: AtomicBool::new(false),
             files_on: AtomicBool::new(false),
@@ -360,6 +363,13 @@ impl PresentShared {
 
     fn video_rect(&self) -> (f32, f32, f32, f32) {
         self.video_rect.lock().map(|v| *v).unwrap_or_default()
+    }
+
+    /// What Esc says while it goes to the other computer: pressed, and held for a second.
+    pub fn set_esc_notes(&self, pressed: String, held: String) {
+        if let Ok(mut n) = self.esc_notes.lock() {
+            *n = (pressed, held);
+        }
     }
 
     /// Shows `lines` for `ms` milliseconds where the statistics go (the keys to know when the picture opens).
@@ -846,6 +856,64 @@ impl RemotePointerIdle {
     }
 }
 
+/// Esc held this long (and let go) leaves full screen while it otherwise goes to the other computer.
+const ESC_HOLD_US: u64 = 1_000_000;
+/// How long the notes about it stay.
+const ESC_NOTE_MS: u64 = 3_000;
+
+/// With control from here a plain Esc goes to the other computer, and whoever wants to leave full screen presses just
+/// that: a note then says how, the first few times and whenever it is pressed twice in a row. Held for
+/// [`ESC_HOLD_US`] it leaves full screen once it is let go (not before: the window behind would get the rest of the
+/// held key).
+#[derive(Debug, Default)]
+struct EscKey {
+    down_at: u64,
+    pressed_at: u64,
+    told: u32,
+    ready: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EscDoes {
+    Nothing,
+    /// The note: hold it to leave.
+    Tell,
+    /// Held long enough: the note says to let go.
+    Ready,
+    Leave,
+}
+
+impl EscKey {
+    /// A key-down message; `repeat`: Windows repeats it while the key is held (if not, it is a new press, also when the
+    /// last key-up never came here).
+    fn down(&mut self, now: u64, repeat: bool) -> EscDoes {
+        if self.down_at == 0 || !repeat {
+            let twice = self.pressed_at > 0 && now.saturating_sub(self.pressed_at) < 1_000_000;
+            (self.down_at, self.pressed_at, self.ready) = (now.max(1), now.max(1), false);
+            if twice || self.told < 3 {
+                self.told += 1;
+                return EscDoes::Tell;
+            }
+        } else if !self.ready && now.saturating_sub(self.down_at) >= ESC_HOLD_US {
+            self.ready = true;
+            return EscDoes::Ready;
+        }
+        EscDoes::Nothing
+    }
+
+    fn up(&mut self, now: u64) -> EscDoes {
+        // (also without the repeats, which can be turned off in Windows)
+        let leave = self.ready || (self.down_at > 0 && now.saturating_sub(self.down_at) >= ESC_HOLD_US);
+        self.lost();
+        if leave { EscDoes::Leave } else { EscDoes::Nothing }
+    }
+
+    /// The window is not in front any more: the key-up goes elsewhere.
+    fn lost(&mut self) {
+        (self.down_at, self.ready) = (0, false);
+    }
+}
+
 struct WindowCtx {
     shared: Arc<PresentShared>,
     resized: AtomicBool,
@@ -858,6 +926,8 @@ struct WindowCtx {
     gate: std::sync::Mutex<crate::input::ModifierGate>,
     /// Touch contacts that are down, by Windows' pointer id.
     slots: std::sync::Mutex<crate::input::TouchSlots>,
+    /// Esc while it goes to the other computer.
+    esc: std::sync::Mutex<EscKey>,
 }
 
 /// A finger or the pen on the picture (control on, both sides can): Some(result) = handled here (no mouse clicks
@@ -1056,6 +1126,42 @@ unsafe fn forward_input(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, c: &Window
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let ctx = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const WindowCtx;
     if let Some(c) = ctx.as_ref() {
+        if c.shared.input_on.load(Ordering::Relaxed) {
+            let plain_esc = msg == WM_KEYDOWN && wp.0 == 0x1B && GetKeyState(0x10) >= 0;
+            // bit 30: the key was down already
+            let repeat = lp.0 & (1 << 30) != 0;
+            let does = match msg {
+                WM_KEYDOWN if plain_esc => c.esc.lock().map_or(EscDoes::Nothing, |mut e| e.down(now_us(), repeat)),
+                // (WM_SYSKEYUP: Alt went down meanwhile)
+                WM_KEYUP | WM_SYSKEYUP if wp.0 == 0x1B => c.esc.lock().map_or(EscDoes::Nothing, |mut e| e.up(now_us())),
+                WM_KILLFOCUS => {
+                    if let Ok(mut e) = c.esc.lock() {
+                        e.lost();
+                    }
+                    EscDoes::Nothing
+                }
+                _ => EscDoes::Nothing,
+            };
+            match does {
+                EscDoes::Nothing => {}
+                EscDoes::Tell | EscDoes::Ready => {
+                    let line = c.shared.esc_notes.lock().map(|n| if does == EscDoes::Tell { n.0.clone() } else { n.1.clone() }).unwrap_or_default();
+                    if !line.is_empty() {
+                        c.shared.show_hint(vec![line], ESC_NOTE_MS);
+                    }
+                }
+                EscDoes::Leave => {
+                    c.shared.send_input(InputEvent::Release);
+                    c.shared.hidden.store(true, Ordering::Relaxed);
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                    return LRESULT(0);
+                }
+            }
+            // one press is one Esc over there: a held one would close one window after the other
+            if plain_esc && repeat {
+                return LRESULT(0);
+            }
+        }
         let esc_hides = wp.0 == 0x1B && (!c.shared.input_on.load(Ordering::Relaxed) || GetKeyState(0x10) < 0);
         if c.shared.input_on.load(Ordering::Relaxed) && !(msg == WM_KEYDOWN && (wp.0 == 0x71 || esc_hides)) {
             if let Some(r) = forward_input(hwnd, msg, wp, lp, c) {
@@ -1069,7 +1175,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 return LRESULT(0);
             }
             // Esc: hide the picture (the engine tells the sender to pause). With control from here, Esc goes to the
-            // other PC and Shift+Esc hides.
+            // other PC; Shift+Esc hides, and a plain one held for a second (`EscKey`, above).
             WM_KEYDOWN if wp.0 == 0x1B && (!c.shared.input_on.load(Ordering::Relaxed) || GetKeyState(0x10) < 0) => {
                 c.shared.send_input(InputEvent::Release);
                 c.shared.hidden.store(true, Ordering::Relaxed);
@@ -1177,6 +1283,7 @@ impl SwapTarget {
             last_point: AtomicU64::new(u64::MAX),
             gate: std::sync::Mutex::new(crate::input::ModifierGate::default()),
             slots: std::sync::Mutex::new(crate::input::TouchSlots::default()),
+            esc: std::sync::Mutex::new(EscKey::default()),
         });
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*ctx as *const WindowCtx as isize);
         if shared.files_on.load(Ordering::Relaxed) {
@@ -1679,6 +1786,84 @@ mod tests {
         b.request_stop();
         hb.join().unwrap();
         assert!(windows_now().is_empty());
+    }
+
+    /// Messages to a real window (run on the hidden desktop): what the other computer gets, the note, and the way out.
+    #[test]
+    #[ignore = "opens a window"]
+    fn esc_on_a_real_window() {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, IsWindowVisible, SendMessageW};
+        let Ok(g) = Gfx::best() else { return };
+        let g = Arc::new(g);
+        let (ps, slots) = (PresentShared::new().unwrap(), Arc::new(FrameSlots::new(&g, 320, 180).unwrap()));
+        ps.set_slots(slots.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        ps.set_input(Some(tx));
+        ps.set_esc_notes("hold".into(), "let go".into());
+        let t = Target::Window { x: 10, y: 10, width: 320, height: 200, allow_tearing: false, title: "test".into() };
+        let h = spawn(g.clone(), t, ps.clone()).unwrap();
+        let i = slots.begin_write();
+        slots.publish(i, SlotMeta::default());
+        ps.wake();
+        std::thread::sleep(std::time::Duration::from_millis(1_500));
+        let w = unsafe { FindWindowExW(None, None, w!("DuoScreenPresent"), None) }.unwrap();
+        let seen = || unsafe { IsWindowVisible(w).as_bool() };
+        assert!(seen());
+        let key = |msg, bits: isize| unsafe { SendMessageW(w, msg, Some(WPARAM(0x1B)), Some(LPARAM((1 << 16) | 1 | bits))) };
+        let (first, again, up) = (0, 1 << 30, (1 << 30) | (1 << 31));
+        while rx.try_recv().is_ok() {}
+        let got = || rx.try_iter().filter(|e| matches!(e, InputEvent::Key { .. })).collect::<Vec<_>>();
+        // short: one press and one release go over, and the note shows
+        key(WM_KEYDOWN, first);
+        key(WM_KEYUP, up);
+        assert_eq!(got(), [InputEvent::Key { scan: 1, ext: false, down: true }, InputEvent::Key { scan: 1, ext: false, down: false }]);
+        assert!(seen() && ps.overlay_lines() == ["hold"]);
+        // held: still one press, then the other note, and letting go leaves
+        key(WM_KEYDOWN, first);
+        for _ in 0..12 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            key(WM_KEYDOWN, again);
+        }
+        assert_eq!(got(), [InputEvent::Key { scan: 1, ext: false, down: true }]);
+        assert!(seen() && ps.overlay_lines() == ["let go"]);
+        key(WM_KEYUP, up);
+        assert!(!seen() && ps.hidden.load(Ordering::Relaxed));
+        assert!(rx.try_iter().any(|e| e == InputEvent::Release), "nothing stays pressed over there");
+        ps.request_stop();
+        h.join().unwrap();
+    }
+
+    #[test]
+    fn esc_goes_over_and_leaves_when_held() {
+        use EscDoes::*;
+        let (mut e, s) = (EscKey::default(), 1_000_000u64);
+        // a short press: a note, nothing else, the first three times
+        for i in 0..3u64 {
+            let t = (1 + i * 10) * s;
+            assert_eq!(e.down(t, false), Tell);
+            assert_eq!(e.down(t + 500_000, true), Nothing, "Windows repeats a held key");
+            assert_eq!(e.up(t + 600_000), Nothing);
+        }
+        assert_eq!((e.down(40 * s, false), e.up(40 * s + 90_000)), (Nothing, Nothing), "known by now");
+        // pressed again at once: whoever wants out does that
+        assert_eq!((e.down(40 * s + 400_000, false), e.up(40 * s + 500_000)), (Tell, Nothing));
+        // held: told to let go, once, and then it leaves
+        assert_eq!(e.down(60 * s, false), Nothing);
+        assert_eq!(e.down(60 * s + ESC_HOLD_US - 1, true), Nothing);
+        assert_eq!(e.down(60 * s + ESC_HOLD_US, true), Ready);
+        assert_eq!(e.down(63 * s, true), Nothing);
+        assert_eq!(e.up(63 * s), Leave);
+        assert_eq!(e.up(64 * s), Nothing, "a key-up without its key-down (Shift+Esc)");
+        // without the repeats it leaves as well
+        assert_eq!((e.down(65 * s, false), e.up(65 * s + ESC_HOLD_US)), (Nothing, Leave));
+        // the window lost the front meanwhile: the next press is a new one
+        e.down(70 * s, false);
+        e.down(72 * s, true);
+        e.lost();
+        assert_eq!(e.up(72 * s), Nothing);
+        // the key-up never came: a new press later is short again, not held since then
+        assert_eq!(e.down(80 * s, false), Nothing);
+        assert_eq!((e.down(90 * s, false), e.up(90 * s + 100_000)), (Nothing, Nothing));
     }
 
     #[test]

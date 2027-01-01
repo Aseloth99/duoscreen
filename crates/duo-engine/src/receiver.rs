@@ -150,7 +150,7 @@ impl ReceiverControl {
     /// Keeps the picture of a session that starts again at once on the screen (see [`HeldPicture`]).
     fn hold(&self, shared: Arc<PresentShared>, peer: &str) {
         // (with control from here on, keys go nowhere meanwhile, as they went to the other PC before: an Esc meant for it
-        // must not close the picture now; Shift+Esc does)
+        // must not close the picture now; Shift+Esc does, and a held one)
         let control = shared.input_on.load(Ordering::Relaxed);
         shared.set_input(None);
         shared.input_on.store(control, Ordering::Relaxed);
@@ -438,11 +438,19 @@ fn opening_hint(control: bool, tr: bool) -> Vec<String> {
     if control {
         vec![
             t("Fareniz ve klavyeniz diğer bilgisayarda çalışır", "Your mouse and keyboard work on the other computer").to_string(),
-            t("Shift+Esc: tam ekrandan çık · F2: istatistikler", "Shift+Esc: leave full screen · F2: statistics").to_string(),
+            t("Tam ekrandan çıkmak için Esc'yi basılı tutun · F2: istatistikler", "Hold Esc to leave full screen · F2: statistics").to_string(),
         ]
     } else {
         vec![t("Esc: tam ekrandan çık · F2: istatistikler", "Esc: leave full screen · F2: statistics").to_string()]
     }
+}
+
+/// What Esc says on the picture while it goes to the other computer: pressed, and held for a second.
+fn esc_notes() -> (String, String) {
+    (
+        t("Tam ekrandan çıkmak için Esc'yi basılı tutun", "Hold Esc to leave full screen").into(),
+        t("Esc'yi bırakınca tam ekrandan çıkılacak", "Let go of Esc to leave full screen").into(),
+    )
 }
 
 /// Sends the window's mouse and keys to the sender; a run of pointer moves waiting together goes as the last one.
@@ -1089,6 +1097,8 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, sec: &mut Secured, ctrl: &Receive
     let input = if offer.input {
         let (tx, rx) = std::sync::mpsc::channel();
         pshared.set_input(Some(tx));
+        let notes = esc_notes();
+        pshared.set_esc_notes(notes.0, notes.1);
         let (writer, ps) = (sec.writer.clone(), pshared.clone());
         std::thread::Builder::new().name("duo-input".into()).spawn(move || input_thread(writer, rx, ps)).ok()
     } else {
@@ -1341,7 +1351,10 @@ fn run_inner(ctx: &Ctx, opt: &ReceiverOptions, sec: &mut Secured, ctrl: &Receive
     drop(clip);
     // a transfer on its way ends with the session (the other side is told while the connection is still there)
     drop(xfer);
+    // (the keys go nowhere from here on, but they are still not this window's own: see `hold`)
+    let control = pshared.input_on.load(Ordering::Relaxed);
     pshared.set_input(None);
+    pshared.input_on.store(control, Ordering::Relaxed);
     join_bounded(input, 1_000);
     // a changed setting, here or there: the same session starts again at once, and the picture stays until then
     let mine = matches!(end, End::Stopped) && sender_caps.comes_back && !ctrl.user_closed.load(Ordering::Relaxed) && ctrl.coming_back.swap(false, Ordering::Relaxed);
@@ -1781,7 +1794,7 @@ mod tests {
         assert_eq!(opening_hint(false, false), ["Esc: leave full screen · F2: statistics"]);
         let c = opening_hint(true, false);
         assert_eq!(c.len(), 2);
-        assert!(c[1].starts_with("Shift+Esc"), "with control a plain Esc goes to the other computer");
+        assert!(c[1].starts_with("Hold Esc"), "with control a plain Esc goes to the other computer");
     }
 
     #[test]

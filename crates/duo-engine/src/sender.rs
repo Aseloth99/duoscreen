@@ -114,21 +114,22 @@ fn pick<'a>(list: &'a [duo_media::monitors::MonitorInfo], spec: &SourceSpec) -> 
 }
 
 pub enum Source {
-    Dup { cap: DupCapture, output: u32 },
+    /// A monitor, with its id: opened again, it is this one, never another that happens to be there meanwhile.
+    Dup(DupCapture, String),
     Synth(SynthSource),
 }
 
 impl Source {
     pub fn size(&self) -> (u32, u32) {
         match self {
-            Source::Dup { cap, .. } => (cap.width, cap.height),
+            Source::Dup(cap, _) => (cap.width, cap.height),
             Source::Synth(s) => (s.w, s.h),
         }
     }
 
     fn tex(&self) -> ID3D11Texture2D {
         match self {
-            Source::Dup { cap, .. } => cap.tex.clone(),
+            Source::Dup(cap, _) => cap.tex.clone(),
             Source::Synth(s) => s.tex.clone(),
         }
     }
@@ -161,6 +162,14 @@ pub const INPUT_QUIET_US: u64 = 700_000;
 /// once; see the capture loop).
 const FIRST_IMAGE_WAIT_US: u64 = 500_000;
 
+/// A place on the desktop in one number (it may be left of or above the primary monitor: negative).
+fn pack_place((x, y): (i32, i32)) -> u64 {
+    ((x as u32 as u64) << 32) | y as u32 as u64
+}
+
+/// How often the shared monitor's place is looked at.
+const PLACE_EVERY_US: u64 = 100_000;
+
 /// Where the receiver's mouse may act when the user allows control: the shared monitor (desktop pixels). A
 /// synthetic picture (tests) only with an input log, so a test never moves this PC's mouse.
 fn input_rect(opt: &SenderOptions, spec: &SourceSpec, size: (u32, u32)) -> Option<duo_media::input::Rect> {
@@ -192,7 +201,7 @@ pub fn open_source(spec: &SourceSpec) -> anyhow::Result<(Arc<Gfx>, Source)> {
             let g = Arc::new(Gfx::new(m.adapter_index)?);
             g.raise_gpu_priority();
             let cap = DupCapture::open(&g, m.output_index as u32)?;
-            Ok((g, Source::Dup { cap, output: m.output_index as u32 }))
+            Ok((g, Source::Dup(cap, m.id.clone())))
         }
         SourceSpec::Synthetic { width, height } => {
             let g = Arc::new(Gfx::best()?);
@@ -240,6 +249,12 @@ struct Shared {
     /// The capture was opened again (mode or layout change): "Diğer Bilgisayardan Kontrol" reads the shared
     /// monitor's place again.
     capture_reopened: AtomicBool,
+    /// Where the shared monitor stood when the capture was (last) opened (x << 32 | y): the pointer counts from there.
+    opened_at: AtomicU64,
+    /// The monitor the capture shows (its id; "" = the tests' synthetic picture).
+    open_id: Mutex<String>,
+    /// It stands somewhere else now ("Ekranın Yeri", Windows' display settings): the capture opens again there.
+    moved: AtomicBool,
     /// The size the encoder runs at now (width << 32 | height).
     stream_size: AtomicU64,
     /// The encoder could not open the size the rate controller asked for (it kept the one before).
@@ -569,6 +584,15 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
         power_cap: std::sync::atomic::AtomicU32::new(0),
         power_mbps: std::sync::atomic::AtomicU32::new(0),
         capture_reopened: AtomicBool::new(false),
+        opened_at: AtomicU64::new(match &src {
+            Source::Dup(cap, _) => pack_place(cap.at),
+            Source::Synth(_) => 0,
+        }),
+        open_id: Mutex::new(match &src {
+            Source::Dup(_, id) => id.clone(),
+            Source::Synth(_) => String::new(),
+        }),
+        moved: AtomicBool::new(false),
         stream_size: AtomicU64::new(((w as u64) << 32) | h as u64),
         resize_failed: AtomicBool::new(false),
         limits: Mutex::new((max_bps, opt.settings.fec.fixed_ratio())),
@@ -663,6 +687,19 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
     // "Diğer Bilgisayardan Kontrol": plays the receiver's mouse and keys; lets go of anything held when dropped
     let mut injector = input_rect.map(|r| duo_media::input::Injector::new(r, opt.input_log.clone()));
     let mut desktop = duo_media::input::virtual_desktop();
+    // the monitor that is shown: its Windows name with its place as last seen (cheap to compare), and the place the
+    // capture goes by. None: it is not there just now
+    let name_and_place = || {
+        let id = shared.open_id.lock().map(|i| i.clone()).unwrap_or_default();
+        let list = duo_media::monitors::list_monitors();
+        list.into_iter().find(|m| m.id == id).map(|m| (duo_media::monitors::place_of(&m.gdi_name), m))
+    };
+    // (the tests' synthetic picture stands nowhere)
+    let follows = !matches!(spec, SourceSpec::Synthetic { .. });
+    let mut place = if follows { name_and_place() } else { None };
+    let mut last_place = now_us();
+    // the place the capture was last told to go to (asked once: on a driver that only knows the old list it stays put)
+    let mut asked_place = None;
     crate::session::remember(ctx, &sec);
 
     // ------------------------------------------------------------------ the session loop
@@ -796,17 +833,38 @@ fn run_inner(ctx: &Ctx, opt: &SenderOptions, target: Target, want_pair: bool) ->
                 i.release_all();
             }
         }
-        if now - last_tick >= 1_000_000 {
-            // the shared monitor moved (capture opened again, monitors added/moved): control follows it
-            if let Some(i) = injector.as_mut() {
-                let d = duo_media::input::virtual_desktop();
-                if shared.capture_reopened.swap(false, Ordering::Relaxed) || d != desktop {
-                    desktop = d;
-                    if let Some(r) = self::input_rect(opt, &spec, (sw, sh)) {
-                        i.set_area(r);
+        // the shared monitor moved, or the desktop around it changed: the capture (the pointer's position) and control
+        // (where a click lands) go by the new place at once
+        if follows && now >= last_place + PLACE_EVERY_US {
+            last_place = now;
+            let d = duo_media::input::virtual_desktop();
+            let same = place.as_ref().is_some_and(|(at, m)| duo_media::monitors::place_of(&m.gdi_name) == *at);
+            if shared.capture_reopened.swap(false, Ordering::Relaxed) || d != desktop || !same {
+                desktop = d;
+                match name_and_place() {
+                    Some(p) => {
+                        let at = Some(pack_place((p.1.x, p.1.y)));
+                        if at == Some(shared.opened_at.load(Ordering::Relaxed)) {
+                            asked_place = None;
+                        } else if at != asked_place {
+                            asked_place = at;
+                            shared.moved.store(true, Ordering::Relaxed);
+                        }
+                        // (with an input log, the tests', the whole picture is the area)
+                        if let Some(i) = injector.as_mut().filter(|_| opt.input_log.is_none()) {
+                            i.set_area((p.1.x, p.1.y, p.1.width, p.1.height));
+                        }
+                        place = Some(p);
+                    }
+                    // not there just now (the capture says so itself when it stays away): asked again in a second
+                    None => {
+                        place = None;
+                        last_place = now + 9 * PLACE_EVERY_US;
                     }
                 }
             }
+        }
+        if now - last_tick >= 1_000_000 {
             let dt = (now - last_tick) as f64 / 1e6;
             last_tick = now;
             let bytes = io.sent_bytes.load(Ordering::Relaxed);
@@ -1092,6 +1150,12 @@ fn capture_thread(
     if src.size() != expect {
         return Err(("errCapture", format!("{}: {}x{}", size_changed(), src.size().0, src.size().1)));
     }
+    if let Source::Dup(cap, id) = &src {
+        sh.opened_at.store(pack_place(cap.at), Ordering::Relaxed);
+        if let Ok(mut i) = sh.open_id.lock() {
+            i.clone_from(id);
+        }
+    }
     // the size the rate controller wants now (a capture opened again keeps a lowered size)
     let d0 = sh.decision();
     let mut size = if d0.width > 0 && d0.height > 0 { (d0.width, d0.height) } else { (cfg.width, cfg.height) };
@@ -1187,10 +1251,10 @@ fn capture_thread(
         let now = now_us();
         let pending = dirty || settle > 0 || sh.force_key.load(Ordering::Relaxed);
         // waiting for the first image: Windows wakes the call as soon as it is there (no busy loop meanwhile)
-        let first = matches!(&src, Source::Dup { cap, .. } if cap.images == 0);
+        let first = matches!(&src, Source::Dup(cap, _) if cap.images == 0);
         let wait_ms = if pending && !first { (next_due.saturating_sub(now) / 1000).min(16) as u32 } else { 16 };
         match &mut src {
-            Source::Dup { cap, output } => match cap.acquire(wait_ms) {
+            Source::Dup(cap, id) => match if sh.moved.swap(false, Ordering::Relaxed) { Err(CaptureError::AccessLost) } else { cap.acquire(wait_ms) } {
                 Ok(c) => {
                     if c.new_image {
                         dirty = true;
@@ -1204,8 +1268,8 @@ fn capture_thread(
                     }
                 }
                 Err(CaptureError::AccessLost) => {
-                    // mode change, full-screen app, desktop switch: open the duplication again
-                    let out = *output;
+                    // mode change, full-screen app, desktop switch, the monitor moved: open the duplication again, on the
+                    // monitor as it stands now
                     let mut tries = 0;
                     loop {
                         std::thread::sleep(Duration::from_millis(100));
@@ -1213,12 +1277,21 @@ fn capture_thread(
                         if sh.stop.load(Ordering::Relaxed) {
                             return Ok(());
                         }
-                        match DupCapture::open(&g, out) {
-                            Ok(n) => {
-                                if (n.width, n.height) != expect {
-                                    return Err(("errCapture", format!("{}: {}x{}", size_changed(), n.width, n.height)));
+                        sh.moved.store(false, Ordering::Relaxed);
+                        let list = duo_media::monitors::list_monitors();
+                        // (this very monitor: while a mirrored one is away for a moment, the primary one is not shown
+                        // instead; if it stays away, the watchdog decides anew what is shared)
+                        let again = list
+                            .iter()
+                            .find(|m| m.id == *id)
+                            .ok_or_else(|| anyhow::anyhow!(t("paylaşılacak ekran bulunamadı", "no screen to share was found")))
+                            .and_then(|m| cap.reopen(&g, &m.gdi_name));
+                        match again {
+                            Ok(()) => {
+                                if (cap.width, cap.height) != expect {
+                                    return Err(("errCapture", format!("{}: {}x{}", size_changed(), cap.width, cap.height)));
                                 }
-                                *cap = n;
+                                sh.opened_at.store(pack_place(cap.at), Ordering::Relaxed);
                                 sh.capture_reopened.store(true, Ordering::Relaxed);
                                 dirty = true;
                                 t_open = now_us();
@@ -1261,7 +1334,7 @@ fn capture_thread(
         }
         let now = now_us();
         let want_key = sh.force_key.load(Ordering::Relaxed);
-        let no_image_yet = matches!(&src, Source::Dup { cap, .. } if cap.images == 0) && now.saturating_sub(t_open) < FIRST_IMAGE_WAIT_US;
+        let no_image_yet = matches!(&src, Source::Dup(cap, _) if cap.images == 0) && now.saturating_sub(t_open) < FIRST_IMAGE_WAIT_US;
         if (dirty || settle > 0 || want_key) && now >= next_due && !no_image_yet {
             let key = sh.force_key.swap(false, Ordering::Relaxed);
             let t_cap = if dirty { t_img } else { now };

@@ -106,6 +106,21 @@ fn display_config_names() -> Vec<PathNames> {
     out
 }
 
+/// Where a monitor ("\\.\DISPLAY3") stands on the desktop now (x, y, width, height): cheap enough to ask many times a
+/// second. None: it is not there any more.
+pub fn place_of(gdi: &str) -> Option<(i32, i32, u32, u32)> {
+    use windows::Win32::Graphics::Gdi::{EnumDisplaySettingsExW, DEVMODEW, ENUM_CURRENT_SETTINGS, ENUM_DISPLAY_SETTINGS_FLAGS};
+    let name: Vec<u16> = gdi.encode_utf16().chain(Some(0)).collect();
+    let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+    unsafe {
+        if !EnumDisplaySettingsExW(windows::core::PCWSTR(name.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm, ENUM_DISPLAY_SETTINGS_FLAGS(0)).as_bool() || dm.dmPelsWidth == 0 {
+            return None;
+        }
+        let p = dm.Anonymous1.Anonymous2.dmPosition;
+        Some((p.x, p.y, dm.dmPelsWidth, dm.dmPelsHeight))
+    }
+}
+
 /// Every monitor attached to the desktop.
 pub fn list_monitors() -> Vec<MonitorInfo> {
     let names = display_config_names();
