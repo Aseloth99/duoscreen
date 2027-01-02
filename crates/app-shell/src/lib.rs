@@ -1,6 +1,7 @@
 //! The Tauri side of what the desktop apps share: the tray icon and its menu window (`tray`), the main window's own
 //! buttons and the way it hides (`window`), the notice at the bottom right (`toast`), the update that offers and
-//! installs itself (`update`), what keeps the windows see-through (`clear`) and where the main
+//! installs itself (`update`), what keeps the windows see-through (`clear`)
+//! and their pages drawn (`redraw`) when Windows starts its own drawing anew, where the main
 //! window is taken hold of to change its size (`grip`), what lets nothing wait for the taskbar
 //! (`taskbar`) or behind busier programs (`quick`) and what happens right at the start and the end of the process (`start`).
 //!
@@ -15,6 +16,7 @@ use tauri::{AppHandle, Manager, Runtime, WebviewWindow, Wry};
 pub mod clear;
 pub mod grip;
 pub mod quick;
+pub mod redraw;
 pub mod start;
 pub mod taskbar;
 pub mod toast;

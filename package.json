@@ -1,6 +1,6 @@
 {
   "name": "duoscreen",
-  "version": "1.5.1",
+  "version": "1.5.2",
   "description": "Use a second PC as an extra display",
   "type": "module",
   "private": true,

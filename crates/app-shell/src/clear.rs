@@ -32,6 +32,7 @@ const AGAIN_MS: u32 = 1000;
 /// The timer with which a window on the screen looks whether dwm.exe is still the same.
 const LOOK: usize = 0x4c76;
 const LOOK_MS: u32 = 2000;
+const HIDDEN_LOOK_MS: u32 = 10_000;
 
 /// dwm.exe as it was last seen (0: not looked for yet, or it is just beginning), and how often it began anew since.
 static SEEN: AtomicU32 = AtomicU32::new(0);
@@ -105,6 +106,7 @@ fn round() -> u32 {
         // (the first look is no news)
         if SEEN.swap(new, SeqCst) != new && pid != 0 {
             ROUND.fetch_add(1, SeqCst);
+            crate::redraw::began_anew();
         }
     }
     ROUND.load(SeqCst)
@@ -151,6 +153,7 @@ unsafe extern "system" fn proc(w: HWND, m: u32, a: WPARAM, b: LPARAM, _: usize, 
     unsafe {
         if m == WM_TIMER && a.0 == ID {
             _ = KillTimer(Some(w), ID);
+            _ = round();
             ask(w);
             wipe(w.0 as isize);
             return LRESULT(0);
@@ -163,10 +166,8 @@ unsafe extern "system" fn proc(w: HWND, m: u32, a: WPARAM, b: LPARAM, _: usize, 
                 wipe(w.0 as isize);
                 SetTimer(Some(w), ID, AGAIN_MS, None);
             }
-            // (nobody sees it: it asks when it is shown)
-            if !IsWindowVisible(w).as_bool() {
-                _ = KillTimer(Some(w), LOOK);
-            }
+            // (nobody sees it: now and then is enough, so that the page is ready again when it is shown)
+            SetTimer(Some(w), LOOK, if IsWindowVisible(w).as_bool() { LOOK_MS } else { HIDDEN_LOOK_MS }, None);
             return LRESULT(0);
         }
         if m == WM_NCDESTROY {
@@ -203,6 +204,8 @@ pub fn keep(h: isize) {
             // once the page has begun: whatever was drawn there while everything started
             SetTimer(Some(HWND(h as _)), ID, AGAIN_MS, None);
             SetTimer(Some(HWND(h as _)), LOOK, LOOK_MS, None);
+            // (the first look: which one it is now)
+            _ = round();
         }
     }
 }
@@ -210,6 +213,7 @@ pub fn keep(h: isize) {
 /// The same for a window of Tauri's, from any thread.
 pub fn keep_window<R: Runtime>(w: &WebviewWindow<R>) {
     let Ok(h) = w.hwnd().map(|h| h.0 as isize) else { return };
+    crate::redraw::watch(w);
     _ = w.run_on_main_thread(move || keep(h));
 }
 
